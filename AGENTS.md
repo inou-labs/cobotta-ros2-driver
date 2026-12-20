@@ -11,7 +11,7 @@
   ROS 経由の経路に載せるために作った（2026-12-20 ユーザー依頼「A で進めて」、ドライバは自前で作る「1」）。
 - DENSO の `denso_robot_ros2` を使わない理由：起動のたびにエラーを消し（ClearError）、STO の状態を解除し
   （ResetStoState）、モータを入れる（@SERVO_ON）。Web アプリの「モータはペンダントで人が入れる」立場と食い違い、
-  手（`HandMoveA` など）と IO の読みの口も無い。b-CAP の通信は DENSO の `bcap_core`（MIT）を使ってよい。
+  手（`HandMoveA` など）と IO の読みの口も無い。b-CAP のクライアントは自前で書く（設計書 §3）。
 
 ## 1. 安全
 
