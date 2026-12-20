@@ -19,6 +19,7 @@
 //            status             0 not known, 1 ready, 2 blocked (stopped short of a move's width;
 //                               stays until the driver is started again, after a person looked)
 //            faulted            1 once an answer was lost
+//            reading_seq        counts the reads of width_mm and moving (a new one is a new read)
 //
 // All b-CAP calls are made on this component's own thread, never in read() or write(). A move or
 // grip starts only while the arm component says it is held (Board), and the arm does not enter
@@ -122,13 +123,17 @@ private:
   // The worker thread and what it does. Only the worker uses link_.
   void worker_loop();
   Outcome run(const Request & request);
-  Outcome stop_now();
+  void stop_now(double seq);
   // Sends one command (HandMoveA, HandMoveH, HandStop); false when lost (faults) or refused.
   bool command(const std::string & name, const bcap::Value & args, HandResult * failure);
   std::optional<Reading> read_hand();  // nullopt: lost (faulted)
   // Reads every poll_ms until two reads say still; stops the hand when a stop is asked for.
   // nullopt: lost, deactivated, or not still within hand_motion_timeout_ms (`timed_out`).
+  // A stop taken on the way is answered here, once this is known (still, or why not).
   std::optional<Reading> wait_still(Clock::time_point not_before, bool * stopped, bool * timed_out);
+  std::optional<Reading> wait_still_reading(
+    Clock::time_point not_before, bool * stopped, bool * timed_out);
+  void answer_stop(const Outcome & outcome);
   bool still(const Reading & a, const Reading & b) const;
   void publish(const Reading & r);
   void lose(const std::string & why);
@@ -149,6 +154,8 @@ private:
     stop_result_state_ = 0, width_state_ = 0, moving_state_ = 0, status_state_ = 0,
     faulted_state_ = 0;
   double last_seq_seen_ = 0.0, last_stop_seen_ = 0.0;  // write() only
+  double reading_state_ = 0;
+  std::optional<double> stop_unanswered_;  // worker only: a HandStop sent, its stop_seq
 
   std::thread worker_;
   std::mutex mutex_;
@@ -162,6 +169,7 @@ private:
   Outcome done_, stop_done_;
   double width_mm_ = std::numeric_limits<double>::quiet_NaN();
   bool moving_ = false;
+  double readings_ = 0.0;  // counts the reads: a new number is a new measurement
   HandStatus status_ = HandStatus::kUnknown;
   bool faulted_ = false;
   std::string fault_;

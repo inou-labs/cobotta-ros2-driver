@@ -21,6 +21,8 @@ namespace
 {
 constexpr std::int32_t kEFail = static_cast<std::int32_t>(0x80004005);
 constexpr std::int64_t kCycleNs = 8000000;
+// Set by answer() when the command it carried out is one whose reply is lost (per session thread).
+thread_local bool drop_reply = false;
 
 std::int64_t now_ns()
 {
@@ -95,6 +97,16 @@ bool FakeCobotta::hand_moving() const
   std::lock_guard<std::mutex> lock(mutex_);
   const_cast<FakeCobotta *>(this)->advance_hand(now_ns());
   return hand_speed_mm_s_ > 0.0;
+}
+
+void FakeCobotta::move_hand_externally(double to_mm, double speed_mm_s)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  advance_hand(now_ns());
+  hand_from_mm_ = hand_width_mm_;
+  hand_to_mm_ = to_mm;
+  hand_speed_mm_s_ = speed_mm_s;
+  hand_started_ns_ = now_ns();
 }
 
 void FakeCobotta::swallow(const std::string & command)
@@ -187,9 +199,10 @@ void FakeCobotta::session(int fd)
       const std::string frame = pending.substr(0, *length);
       pending.erase(0, *length);
       bool close = false;
+      drop_reply = false;
       const std::string reply = answer(frame, &close, &entered_slave);
       if (close) {return;}
-      if (swallow_replies) {continue;}
+      if (swallow_replies || drop_reply) {continue;}
       if (reply_delay_ms > 0) {
         std::this_thread::sleep_for(std::chrono::milliseconds(reply_delay_ms.load()));
       }
@@ -233,7 +246,9 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
           std::lock_guard<std::mutex> lock(mutex_);
           commands_.push_back(c);
           last_args_[c] = request.values.size() >= 3 ? request.values[2] : bcap::Value{};
-          if (!swallow_command_.empty() && c == swallow_command_) {return "";}
+          // Carried out below as usual; only the reply is lost (as when the link drops after the
+          // controller acted).
+          drop_reply = !swallow_command_.empty() && c == swallow_command_;
         }
         if (c.rfind("Hand", 0) == 0) {
           std::lock_guard<std::mutex> lock(mutex_);
@@ -251,6 +266,7 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
             return ok({bcap::boolean(busy)});
           }
           if (c == "HandStop") {
+            if (ignore_hand_stop) {return ok();}
             hand_to_mm_ = hand_from_mm_ = hand_width_mm_;
             hand_speed_mm_s_ = 0.0;
             return ok();

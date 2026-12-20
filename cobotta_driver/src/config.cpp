@@ -220,6 +220,11 @@ std::optional<HandConfig> parse_hand_config(
   {
     return std::nullopt;
   }
+  if (c.max_force_n > 100.0) {
+    // HandMoveH takes an int32; COBOTTA's hand grips with up to 20 N.
+    *why = "hand_max_force_n must be at most 100";
+    return std::nullopt;
+  }
   if (!(c.min_width_mm >= 0.0 && c.min_width_mm < c.max_width_mm)) {
     *why = "hand_min_width_mm must be at least 0 and below hand_max_width_mm";
     return std::nullopt;

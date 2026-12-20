@@ -41,7 +41,7 @@ enum Command : std::size_t
 enum State : std::size_t
 {
   kHeld, kArmFaulted, kDone, kResult, kResultWidth, kStopDone, kStopResult, kWidthMm, kMoving,
-  kStatus, kHandFaulted,
+  kStatus, kHandFaulted, kReadingSeq,
 };
 
 double usable(double v)
@@ -106,7 +106,7 @@ InterfaceConfiguration CobottaController::state_interface_configuration() const
   InterfaceConfiguration c{interface_configuration_type::INDIVIDUAL, {}};
   c.names = {arm_ + "/held", arm_ + "/faulted"};
   for (const char * n : {"request_done", "request_result", "request_width_mm", "stop_done",
-      "stop_result", "width_mm", "moving", "status", "faulted"})
+      "stop_result", "width_mm", "moving", "status", "faulted", "reading_seq"})
   {
     c.names.push_back(hand_ + "/" + n);
   }
@@ -327,9 +327,11 @@ bool CobottaController::ask_arm(
     arm_slot_.seq = next_resume_;
     next_resume_ += 1.0;
   }
+  HandResult result;
   const bool answered = wait(arm_slot_, activation_, kind == 1 ? hold_timeout_ : answer_timeout_,
-      lock, nullptr);
-  if (!answered) {
+      lock, &result);
+  // Answered by a deactivation is not done.
+  if (!answered || result.code != HandResult::DONE) {
     *why = kind == 1 ? "the arm did not say it is held in time" : "not written in time";
     return false;
   }
@@ -387,7 +389,9 @@ controller_interface::return_type CobottaController::update(
             ok = ok && put(command_interfaces_[kResumeStart1 + i], arm_slot_.start_rad[i]);
           }
           ok = ok && put(command_interfaces_[kResumeRequest], arm_slot_.seq);
-          arm_slot_.answered = ok;  // a resume is answered by being written
+          // A resume is answered by being written.
+          arm_slot_.answered = ok;
+          arm_slot_.result.code = HandResult::DONE;
           notify = notify || ok;
         } else {
           ok = put(command_interfaces_[kHoldRequest], arm_slot_.seq);
@@ -395,6 +399,7 @@ controller_interface::return_type CobottaController::update(
         arm_slot_.written = ok;
       } else if (arm_slot_.kind == 1 && state(kHeld) == 1.0) {
         arm_slot_.answered = true;
+        arm_slot_.result.code = HandResult::DONE;
         notify = true;
       }
     }
@@ -408,6 +413,7 @@ controller_interface::return_type CobottaController::update(
     if (state_rt_ && state_rt_->trylock()) {
       auto & m = state_rt_->msg_;
       m.stamp = time;
+      m.reading_seq = static_cast<std::uint64_t>(usable(state(kReadingSeq)));
       m.width_mm = state(kWidthMm);
       m.moving = state(kMoving) != 0.0;
       const double status = state(kStatus);

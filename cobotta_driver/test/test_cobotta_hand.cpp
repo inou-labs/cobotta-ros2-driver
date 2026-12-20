@@ -101,11 +101,11 @@ protected:
   bool ready() {return cycle_until([&] {return get("status") == 1.0;});}
 
   // One request; returns its HandResult code (-1: no answer in time).
-  int request(int kind, double width_or_force, double speed = 0.0)
+  int request(double kind, double width_or_force, double speed = 0.0)
   {
     seq += 1.0;
     set("request_kind", kind);
-    set("request_width_mm", kind == kMove ? width_or_force : NAN);
+    set("request_width_mm", kind != kGrip ? width_or_force : NAN);
     set("request_speed_mm_s", speed);
     set("request_force_n", kind == kGrip ? width_or_force : NAN);
     set("request_seq", seq);
@@ -144,6 +144,7 @@ TEST_F(CobottaHandTest, RefusesToLoadWithoutItsLimits)
     EXPECT_EQ(init({}, {key}), CallbackReturn::ERROR) << key;
   }
   EXPECT_EQ(init({{"hand_min_width_mm", "30"}}), CallbackReturn::ERROR);
+  EXPECT_EQ(init({{"hand_max_force_n", "101"}}), CallbackReturn::ERROR);  // HandMoveH's int32
 }
 
 TEST_F(CobottaHandTest, IsNotReadyUntilTwoReadsSayStill)
@@ -219,6 +220,7 @@ TEST_F(CobottaHandTest, RefusesUnderOneWholeUnitWithoutSending)
   EXPECT_EQ(request(kGrip, 11.0), code(HandResult::kInvalid));  // harder than the max
   EXPECT_EQ(request(kMove, NAN, 20.0), code(HandResult::kInvalid));
   EXPECT_EQ(request(7, 1.0), code(HandResult::kInvalid));
+  EXPECT_EQ(request(1.9, 20.0, 20.0), code(HandResult::kInvalid));  // no kind is 1.9
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
   EXPECT_EQ(fake.count("HandMoveH"), 0u);
 }
@@ -323,9 +325,11 @@ TEST_F(CobottaHandTest, AStopIsTakenDuringAMoveAndEndsItStopped)
   set("request_seq", seq);
   ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
   set("stop_seq", 1.0);
+  // The stop is answered once the hand is read still after it, not when HandStop is taken.
+  ASSERT_TRUE(cycle_until([&] {return get("stop_done") == 1.0;}));
+  EXPECT_FALSE(fake.hand_moving());
   ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
   EXPECT_EQ(get("request_result"), code(HandResult::kStopped));
-  EXPECT_EQ(get("stop_done"), 1.0);
   EXPECT_EQ(get("stop_result"), code(HandResult::kDone));
   EXPECT_GT(get("request_width_mm"), 5.0);
   EXPECT_FALSE(fake.hand_moving());
@@ -352,14 +356,74 @@ TEST_F(CobottaHandTest, ASecondRequestWhileOneRunsIsBusyAndNotSent)
   EXPECT_EQ(fake.count("HandMoveH"), 0u);
 }
 
+TEST_F(CobottaHandTest, AStopThatDoesNotStopTheFingersIsNotDone)
+{
+  fake.hand_full_speed_mm_s = 5.0;  // 29.91 -> 0: about 6 s
+  fake.ignore_hand_stop = true;
+  ASSERT_EQ(init({{"hand_motion_timeout_ms", "800"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 0.0);
+  set("request_speed_mm_s", 47.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  set("stop_seq", 1.0);
+  ASSERT_TRUE(cycle_until([&] {return get("stop_done") == 1.0;}));
+  EXPECT_EQ(get("stop_result"), code(HandResult::kTimedOut));
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kTimedOut));
+  EXPECT_EQ(get("status"), 2.0);
+  EXPECT_TRUE(board->hand_unsettled);
+}
+
+TEST_F(CobottaHandTest, ARequestInTheSameCycleAsAStopIsNotStarted)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  set("request_kind", kMove);
+  set("request_width_mm", 10.0);
+  set("request_speed_mm_s", 20.0);
+  set("request_seq", 1.0);
+  set("stop_seq", 1.0);
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == 1.0 && get("stop_done") == 1.0;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kStopped));
+  EXPECT_EQ(get("stop_result"), code(HandResult::kDone));
+  std::this_thread::sleep_for(200ms);
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
+  EXPECT_FALSE(fake.hand_moving());
+}
+
+TEST_F(CobottaHandTest, MovingWithoutARequestIsNotReadyAgainUntilStill)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  const double before = get("reading_seq");
+  fake.move_hand_externally(20.0, 20.0);  // the pendant, say
+  ASSERT_TRUE(cycle_until([&] {return get("status") == 0.0;}));
+  EXPECT_TRUE(board->hand_unsettled);
+  EXPECT_EQ(request(kMove, 25.0, 20.0), code(HandResult::kNotReady));
+  ASSERT_TRUE(ready());
+  EXPECT_FALSE(board->hand_unsettled);
+  EXPECT_NEAR(get("width_mm"), 20.0, 0.05);
+  EXPECT_GT(get("reading_seq"), before);  // each read has a new number
+}
+
 TEST_F(CobottaHandTest, ALostAnswerFaultsTheHandAndTheArm)
 {
   fake.swallow("HandMoveA");
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
-  EXPECT_EQ(request(kMove, 20.0, 20.0), code(HandResult::kNoAnswer));
+  EXPECT_EQ(request(kMove, 5.0, 10.0), code(HandResult::kNoAnswer));
   EXPECT_EQ(get("faulted"), 1.0);
+  // The controller acted on it (only the reply was lost): the fingers go on, and the driver
+  // sends nothing more, not even HandStop (design §5: a person power-cycles the controller).
+  EXPECT_TRUE(fake.hand_moving());
+  EXPECT_EQ(fake.count("HandStop"), 0u);
   EXPECT_EQ(last_read, return_type::ERROR);
   EXPECT_TRUE(board->hand_faulted());
   EXPECT_TRUE(board->hand_unsettled);
@@ -394,7 +458,6 @@ TEST_F(CobottaHandTest, TheArmStartsHeldWhileTheHandIsNotKnownAndFaultsWithIt)
   auto arm_commands = arm->export_command_interfaces();
   ASSERT_EQ(arm->on_configure(lifecycle), CallbackReturn::SUCCESS);
   // The hand is configured, not active: not known to be still. The arm does not enter.
-  board->hand_unsettled = true;
   ASSERT_EQ(arm->on_activate(lifecycle), CallbackReturn::SUCCESS);
   EXPECT_FALSE(fake.slave());
   EXPECT_TRUE(board->arm_held);

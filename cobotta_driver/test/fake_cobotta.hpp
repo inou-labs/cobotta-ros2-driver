@@ -77,7 +77,11 @@ public:
   // HandBusyState goes false this long before the fingers stop (2026-11-02: about 40 ms).
   std::atomic<int> hand_busy_ends_early_ms{0};
   std::atomic<bool> refuse_hand{false};  // HandMoveA and HandMoveH refused
-  // Every reply to this Controller_Execute command is lost from now on ("" for none).
+  std::atomic<bool> ignore_hand_stop{false};  // HandStop answered, the fingers go on
+  // The fingers move without a command (from the pendant, say).
+  void move_hand_externally(double to_mm, double speed_mm_s);
+  // Every reply to this Controller_Execute command is lost from now on ("" for none). The command
+  // is still carried out (a HandMoveA moves the fingers).
   void swallow(const std::string & command);
 
 private:
