@@ -24,3 +24,21 @@ resume_timeout_s: 1.0            # how long the supervisor's resume holds
 #   axis: 1..6, the controller axis; the i-th joint must say i (two joints swapped are refused)
 #   min_rad, max_rad: the travel the driver allows (inside the URDF's limits; the supervisor's
 #   config/cobotta.yaml holds the same).
+
+# ---- CobottaHand's hardware parameters (a <ros2_control> of its own, <gpio name="hand">) ----
+# The same robot_ip, port, robot_type_name, provider, machine, option and robot_name as the
+# arm (the two are matched by robot_ip:port). Its own b-CAP connection. Values from the cell's
+# gripper section (cells/examples/real/cobotta.yaml, measured 2026-11-02).
+# call_timeout_ms: 100             # reads (HandCurPos, HandBusyState)
+# command_timeout_ms: 200          # HandMoveA / HandMoveH / HandStop with Next (121-131 ms measured)
+# hand_min_width_mm: 0             # closed with nothing held
+# hand_max_width_mm: 29.91         # open
+# hand_max_speed_mm_s: 6           # the fastest a move may be asked for (the cell's limits.gripper.speed_mm_s)
+# hand_speed_at_full_mm_s: 47      # HandMoveA's 100 % (the cell's max_speed_mm_s; the % is truncated)
+# hand_max_force_n: 10             # HandMoveH's force is whole newtons, truncated
+# hand_grip_speed_on_pendant_mm_s: 5.5  # set at the pendant; unset or above the max: no grips
+# hand_width_tolerance_mm: 1.5     # "at the width"; also "closed to the end" (thinner = empty)
+# hand_still_width_mm: 0.05        # two reads this close, both not busy: still
+# hand_settle_ms: 900              # a move or grip is not judged before this
+# hand_poll_ms: 50
+# hand_motion_timeout_ms: 15000    # not still by then: blocked

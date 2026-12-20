@@ -206,6 +206,25 @@ NaN の読みは、監督ノードが静止と数えない（今の監督ノー�
 - **手を止める（`~/hand/stop`）は、排他の間もいつも受ける**（新しい動きではないので）。答えを失った後（launch を止める途中）
   でも、手の接続がまだ生きていれば送る。止めた後の静止は、上と同じく `HandBusyState` と `HandCurPos` の2回の読みで言う。
 
+### 段階 3 で作った形（2026-12-21、手。IO と状態は次の PR）
+
+- 手は `cobotta_driver/CobottaHand`。腕と別の `<ros2_control>` で、別の b-CAP 接続。b-CAP の呼び出しはこの部品のスレッドで
+  行い、`read`・`write` は GPIO `hand` の値を受け渡すだけ。依頼は `request_seq`（増える整数）で受け、`request_done` と
+  `request_result` で答える。止める依頼は別の `stop_seq` で、動いている依頼の途中でも受ける。
+- `HandMoveA`・`HandMoveH` には第3引数 `Next` を付ける（付けないと止まるまで返らない。旧アダプタの 2026-11-02 の実測）。
+  終わりは上の判定で、ほかに `hand_motion_timeout_ms` のうちに止まらなければ `TIMED_OUT` で `blocked` にする。
+- **排他は「腕がスレーブモードに入らない」で行う**：同じ `robot_ip:port` の腕と手は、プロセスの中の掲示板（`Board`）を
+  分け合う。手は腕が held のときだけ動き始め、腕は手が「止まっていると分かっている（READY）・依頼が無い」ときだけ
+  スレーブモードへ入りに行く（resume を受けて入る直前と、最初の activate の両方で見る）。どちらも先に自分の状態を書いてから
+  相手を見るので、同時に始めても両方は進まない。JTC は軌道を受けるが、腕は held のまま動かない（軌道を断るのではない）。
+  手が `blocked` か「分からない」の間は、腕も入らない。
+- 手が答えを失うと、手の部品は ERROR を返し、掲示板を通して腕も次の `read` で故障になる。答えを失った接続はもう使わない
+  ので、その後の `~/hand/stop` は送られない（上の「接続がまだ生きていれば送る」は、b-CAP の答えの順番が崩れた接続では
+  送れないので、しない）。
+- サービスは `cobotta_controllers/CobottaController`（名前は `_controller` で終わること）：`~/hand/move`・`~/hand/grip`・
+  `~/hand/stop`・`~/arm/hold`（`arm/hold_request` を進め、`arm/held` が 1 になるまで待つ）・`~/arm/resume`
+  （`arm/resume_start_1..6` と `arm/resume_request` を書く。入ったことは言わない）と、トピック `~/hand/state`。
+
 ## 6. 偽の COBOTTA（テスト）
 
 - `cobotta_driver/test/fake_cobotta.cpp`：b-CAP の TCP サーバ。§3 の関数を受け、関節を持ち、`slvMove` に周期で答える。

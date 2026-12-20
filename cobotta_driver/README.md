@@ -27,9 +27,21 @@ DENSO COBOTTA の ros2_control のハードウェアインタフェース（`cob
 - 読むもの（`SysState`・`GetCurErrorCount`）は固定で、パラメータでは変えられない（`Controller_Execute` に任意の文を渡す口を
   作らない）。関節は記述の順に `axis` 1〜6 を持たせ、順が違えば読み込まない。
 
-## 段階 3 以降
+## 手（`cobotta_driver/CobottaHand`、段階 3）
 
-手・IO・状態（設計書 §5）、監督ノードの `~/arm/hold`・`~/arm/resume` をこの GPIO へ渡すコントローラ、Robot Studio 側の起動。
+- 腕と別の `<ros2_control>`（`<gpio name="hand">`）で、別の b-CAP 接続。設定は `config/cobotta_hardware_template.yaml` の後半。
+  上限（幅・速さ・力・許容差）が無ければ読み込まない。ペンダントの把持速度が無いか速さの上限を超えれば、把持だけ断る。
+- `HandMoveA`（幅 mm、速さは `hand_speed_at_full_mm_s` に対する整数の %、切り捨て、`Next`）・`HandMoveH`（整数の N、
+  切り捨て、閉じる向き `true`、`Next`）・`HandStop`。1 % 未満・1 N 未満は送らずに断る。
+- 止まったことは、`HandBusyState` が動いていないと言う読みが2回続き、幅がほとんど変わらないことで言う（`HandBusyState` は
+  指が止まる約 40 ms 前に false になる）。移動がその幅の手前で止まれば `BLOCKED` で、起動し直すまで手は動かず、腕も
+  スレーブモードに入らない。
+- 腕との排他：手は腕が held のときだけ動き始め、腕は手が止まっていると分かっているときだけスレーブモードに入る（設計書 §5）。
+- 答えを失えば、手も腕も故障になる（繋ぎ直さない。戻すのはコントローラの電源を入れ直した人）。
+
+## 段階 3 の続き以降
+
+IO・状態（設計書 §5）、Robot Studio 側の起動。
 
 ## テスト（機械なし）
 
@@ -38,7 +50,8 @@ colcon build --cmake-args -DBUILD_TESTING=ON
 colcon test && colcon test-result --verbose
 ```
 
-`test_bcap` は符号器を DENSO の Python の符号器が作る固定のバイト列と照らす（往復だけにしない）。`test_cobotta_system` は
+`test_cobotta_hand` は手の送る形（Web アプリの `arm-server/cobotta-wire.test.ts` の期待値を写した）・終わりの判定・腕との
+排他・答えを失ったときを偽の COBOTTA で見る。`test_bcap` は符号器を DENSO の Python の符号器が作る固定のバイト列と照らす（往復だけにしない）。`test_cobotta_system` は
 127.0.0.1 の偽の COBOTTA を相手にする。`test_jtc_with_fake.py` は本物の controller_manager と JTC を偽の COBOTTA に
 つなぎ、軌道を回す・取り消すと止まる・resume の無い軌道では動かない・resume（GPIO、段階 3 までは
 `gpio_controllers/GpioCommandController` が代わり）の後は動く、を見る。偽物で通ることは実機の確かめではない。
