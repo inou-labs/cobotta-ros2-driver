@@ -241,6 +241,27 @@ TEST_F(CobottaHandTest, MovesRightAfterAStopOnAStillHand)
   EXPECT_EQ(request(kMove, 25.0, 20.0), code(HandResult::kDone));
 }
 
+TEST_F(CobottaHandTest, AMoveAfterAStopNotYetDoneIsBusy)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  fake.reply_delay_ms = 60;  // the stop takes a while
+  set("stop_seq", 1.0);
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  rclcpp::Duration period(0, 8000000);
+  hw->write(time, period);  // the stop taken in this cycle
+  set("request_kind", kMove);
+  set("request_width_mm", 20.0);
+  set("request_speed_mm_s", 20.0);
+  set("request_seq", 1.0);
+  hw->write(time, period);  // the move in the next one, the stop not done yet
+  fake.reply_delay_ms = 0;
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == 1.0;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kBusy));
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
+}
+
 TEST_F(CobottaHandTest, DoesNotStartOnAStaleRead)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

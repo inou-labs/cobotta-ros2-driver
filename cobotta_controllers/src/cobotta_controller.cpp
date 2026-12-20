@@ -244,6 +244,20 @@ CallbackReturn CobottaController::on_deactivate(const rclcpp_lifecycle::State &)
   active_ = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    // A hand request still running in the hardware is told to stop before the interfaces are
+    // let go (nobody could stop it through this controller afterwards).
+    const bool running =
+      usable(command_interfaces_[kSeq].get_value()) > usable(state(kDone)) ||
+      (hand_slot_.taken && hand_slot_.written && !hand_slot_.answered);
+    if (running && !stop_in_hardware_ && !(stop_slot_.taken && stop_slot_.written)) {
+      const double stop = std::max(next_stop_,
+          usable(command_interfaces_[kStopSeq].get_value()) + 1.0);
+      if (put(command_interfaces_[kStopSeq], stop)) {
+        next_stop_ = stop + 1.0;
+        RCLCPP_WARN(get_node()->get_logger(), "Deactivated during a hand request: stop %.0f sent",
+          stop);
+      }
+    }
     for (Slot * s : {&hand_slot_, &stop_slot_, &hold_slot_, &resume_slot_}) {
       if (!s->taken || s->answered) {continue;}
       if ((s == &stop_slot_ || s == &hold_slot_) && !s->written) {
@@ -343,6 +357,11 @@ void CobottaController::take(
       refused.code = HandResult::BUSY;
       why = "another one is on its way";
     } else if (which == Which::kStop && stop_in_hardware_) {
+      refused.code = HandResult::BUSY;
+      why = "a stop is on its way";
+    } else if ((which == Which::kMove || which == Which::kGrip) &&
+      (stop_slot_.taken || stop_in_hardware_))
+    {
       refused.code = HandResult::BUSY;
       why = "a stop is on its way";
     } else if ((which == Which::kMove || which == Which::kGrip) && hand_in_hardware_) {

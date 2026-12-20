@@ -340,7 +340,10 @@ hardware_interface::return_type CobottaHand::read(const rclcpp::Time &, const rc
   moving_state_ = moving_ ? 1.0 : 0.0;
   // READY only while the reads are current (a stalled reader says nothing).
   const bool stale = !board_ || steady_ns() >= board_->hand_fresh_until_ns;
-  status_state_ = status_ == HandStatus::kReady && stale ? 0.0 : static_cast<double>(status_);
+  // Nor while a request or stop is on its way (it may be moving).
+  const bool busy = request_running_ || pending_.has_value() || stop_pending_.has_value();
+  status_state_ = status_ == HandStatus::kReady && (stale || busy) ? 0.0 :
+    static_cast<double>(status_);
   faulted_state_ = faulted_ ? 1.0 : 0.0;
   reading_state_ = readings_;
   return faulted_ ? return_type::ERROR : return_type::OK;
@@ -377,7 +380,7 @@ hardware_interface::return_type CobottaHand::write(const rclcpp::Time &, const r
         // Nothing is sent after a lost answer.
         done_seq_ = r.seq;
         done_ = Outcome{HandResult::kNoAnswer, kNan};
-      } else if (request_running_ || pending_) {
+      } else if (request_running_ || pending_ || stop_pending_) {
         // One at a time: this one is answered BUSY and never started.
         done_seq_ = r.seq;
         done_ = Outcome{HandResult::kBusy, kNan};
@@ -668,18 +671,30 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
   // Said first, then the arm looked at (the arm does the same the other way round): the hand does
   // not start while the arm enters slave mode.
   board_->hand_unsettled = true;
-  if (!board_->arm_present || !board_->arm_held || steady_ns() >= board_->arm_held_until_ns) {
-    return Outcome{HandResult::kArmNotHeld, kNan};
-  }
   HandResult failure = HandResult::kNone;
   {
     // Sending is one step with the last look: a deactivation (end_worker) or a stop taken before
-    // it means the move is never sent; one after it finds the fingers moving and stops them.
+    // it means the move is never sent; one after it finds the fingers moving and stops them. The
+    // arm and this hand's reads are looked at here too, right before sending.
     std::lock_guard<std::mutex> sending(send_mutex_);
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!running_ || stop_pending_) {return Outcome{HandResult::kCancelled, kNan};}
+      const std::int64_t now_ns = steady_ns();
+      if (!board_->arm_present || !board_->arm_held || now_ns >= board_->arm_held_until_ns) {
+        return Outcome{HandResult::kArmNotHeld, kNan};
+      }
+      if (now_ns >= board_->hand_fresh_until_ns) {
+        status_ = HandStatus::kUnknown;
+        return Outcome{HandResult::kNotReady, kNan};
+      }
     }
+    RCLCPP_INFO(logger_, "Hand request %.0f: sending %s %s", request.seq, name.c_str(),
+      request.kind == kMove ?
+      ("width " + std::to_string(request.width_mm) + " mm at " +
+      std::to_string(hand_speed_percent(request.speed_mm_s, config_.speed_at_full_mm_s)) +
+      " %").c_str() :
+      (std::to_string(static_cast<int>(std::floor(request.force_n))) + " N").c_str());
     sent_ = true;
     if (!command(name, args, &failure)) {return Outcome{failure, kNan};}
   }
@@ -768,6 +783,8 @@ void CobottaHand::worker_loop()
         done_seq_ = request.seq;
         done_ = o;
       }
+      RCLCPP_INFO(logger_, "Hand request %.0f: result %d, width %.2f mm", request.seq,
+        static_cast<int>(o.result), o.width_mm);
       settle_board();
       // A request never sent leaves the still run as it was (nothing of ours moved).
       if (sent_) {idle_since.reset();}
