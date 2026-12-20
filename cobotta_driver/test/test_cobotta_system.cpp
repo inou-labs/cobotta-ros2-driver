@@ -258,6 +258,28 @@ TEST_F(CobottaSystemTest, AReplyThatMissedItsCycleIsNotHandedOut)
   fake.reply_delay_ms = 0;
 }
 
+TEST_F(CobottaSystemTest, ReadingsLostForLongStopTheArm)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(5), return_type::OK);
+  fake.reply_delay_ms = 15;  // every reply misses its cycle, none misses call_timeout_ms
+  ASSERT_EQ(run(30, [&](int i) {set_joint1(0.001 * i);}), return_type::OK);
+  fake.reply_delay_ms = 0;
+  ASSERT_EQ(run(5), return_type::OK);
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(state_of("arm/held"), 1.0);
+}
+
+TEST_F(CobottaSystemTest, ALostAnswerWhileConfiguringFaultsAndLatches)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  fake.swallow_replies = true;
+  EXPECT_EQ(hw->on_configure(state), CallbackReturn::ERROR);
+  fake.swallow_replies = false;
+  EXPECT_EQ(hw->on_configure(state), CallbackReturn::FAILURE);
+}
+
 TEST_F(CobottaSystemTest, AFailureWhileDeactivatingFaultsAndLatches)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

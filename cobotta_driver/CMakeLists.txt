@@ -48,6 +48,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_bcap test/test_bcap.cpp)
   target_link_libraries(test_bcap ${PROJECT_NAME})
 
+  ament_add_gtest(test_bcap_link test/test_bcap_link.cpp)
+  target_link_libraries(test_bcap_link ${PROJECT_NAME})
+
   ament_add_gtest(test_arm_policy test/test_arm_policy.cpp)
   target_include_directories(test_arm_policy PRIVATE test)
   target_link_libraries(test_arm_policy ${PROJECT_NAME})

@@ -228,6 +228,11 @@ CallbackReturn CobottaSystem::on_configure(const rclcpp_lifecycle::State &)
   }
   bcap::Reply r;
   auto fail = [&](const std::string & what) {
+      // An answer lost after something was sent (the link is gone): latched, like in the cycle.
+      if (!link_.is_open()) {
+        raise_fault("configuring: " + what);
+        return CallbackReturn::ERROR;
+      }
       RCLCPP_ERROR(logger_, "%s", what.c_str());
       link_.close();
       return CallbackReturn::FAILURE;
@@ -344,6 +349,7 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
   position_commands_rad_ = *reading;
   last_sent_rad_ = *reading;
   last_reading_rad_ = *reading;
+  last_reading_at_ = Clock::now();
   hold_request_seen_ = hold_request_;
   resume_request_seen_ = resume_request_;
   stop_inference_.reset();
@@ -369,9 +375,14 @@ bool CobottaSystem::finish_in_flight_blocking(std::string * why)
   bcap::Reply r;
   const auto until = link_.sent_at() + std::chrono::milliseconds(config_.call_timeout_ms);
   const auto got = link_.poll(until, &r, why);
+  const Ask ask = in_flight_;
   in_flight_ = Ask::kNone;
   if (got == BcapLink::Poll::kReply && Clock::now() <= until) {
-    if (!bcap::failed(r.hresult)) {return true;}
+    if (!bcap::failed(r.hresult)) {
+      // A leave that completed here has left slave mode: not sent again.
+      if (ask == Ask::kLeave) {become(Mode::kHeld);}
+      return true;
+    }
     *why = "it was refused: " + bcap::hresult_text(r.hresult);
     return false;
   }
@@ -495,8 +506,9 @@ void CobottaSystem::deliver(const Joints & reading)
 {
   position_states_rad_ = reading;
   last_reading_rad_ = reading;
+  last_reading_at_ = Clock::now();
   this_cycle_reading_ = reading;
-  still_.add(Clock::now(), reading);
+  still_.add(last_reading_at_, reading);
 }
 
 void CobottaSystem::handle(const bcap::Reply & reply, bool * delivered)
@@ -685,6 +697,22 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
   const auto now = Clock::now();
   switch (mode_) {
     case Mode::kSlave: {
+        // No reading for longer than the communication deadline (every reply missing its
+        // cycle): the arm is not driven blind. It stops, and needs a resume to go on.
+        if (now - last_reading_at_ > std::chrono::milliseconds(config_.call_timeout_ms)) {
+          RCLCPP_WARN(logger_, "No fresh reading for %d ms: stopping", config_.call_timeout_ms);
+          begin_leaving(command);
+          break;
+        }
+        // The first move after entering starts from the position read just before: it must
+        // still be fresh (an entry answered late leaves it old).
+        if (first_move_pending_ &&
+          now - last_reading_at_ > std::chrono::duration<double>(config_.still_max_gap_s))
+        {
+          RCLCPP_WARN(logger_, "The position read before entering is no longer fresh: stopping");
+          begin_leaving(command);
+          break;
+        }
         const bool inferred =
           stop_inference_.feed(command, this_cycle_reading_, config_.still_tolerance_rad);
         if (hold_wanted_ || inferred) {

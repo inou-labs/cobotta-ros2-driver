@@ -115,6 +115,7 @@ private:
   Joints last_sent_rad_{};
   Joints held_command_rad_{};
   std::optional<Joints> last_reading_rad_;  // the newest measurement handed out
+  Clock::time_point last_reading_at_{};  // when it was handed out
   std::optional<Joints> this_cycle_reading_;  // the one handed out by this cycle's read()
   StopInference stop_inference_;
   StillWindow still_;
