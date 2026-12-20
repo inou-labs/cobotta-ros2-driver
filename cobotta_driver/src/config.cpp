@@ -1,0 +1,144 @@
+#include "cobotta_driver/config.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <map>
+
+namespace cobotta_driver
+{
+
+namespace
+{
+using Params = std::unordered_map<std::string, std::string>;
+
+std::optional<std::string> text(const Params & p, const std::string & key)
+{
+  auto it = p.find(key);
+  if (it == p.end()) {return std::nullopt;}
+  return it->second;
+}
+
+// A finite number, or nullopt (and `why`) when present and not one.
+bool number(const Params & p, const std::string & key, double * out, bool required,
+  std::string * why)
+{
+  auto s = text(p, key);
+  if (!s) {
+    if (required) {*why = "missing parameter \"" + key + "\"";}
+    return !required;
+  }
+  char * end = nullptr;
+  const double v = std::strtod(s->c_str(), &end);
+  if (s->empty() || end == s->c_str() || *end != '\0' || !std::isfinite(v)) {
+    *why = "parameter \"" + key + "\" is not a finite number: \"" + *s + "\"";
+    return false;
+  }
+  *out = v;
+  return true;
+}
+
+bool positive(const Params & p, const std::string & key, double * out, bool required,
+  std::string * why)
+{
+  if (!number(p, key, out, required, why)) {return false;}
+  if (!(*out > 0.0)) {
+    *why = "parameter \"" + key + "\" must be greater than 0";
+    return false;
+  }
+  return true;
+}
+
+bool whole(const Params & p, const std::string & key, int * out, int lowest, int highest,
+  std::string * why)
+{
+  double v = *out;
+  if (!number(p, key, &v, false, why)) {return false;}
+  if (v != std::floor(v) || v < lowest || v > highest) {
+    *why = "parameter \"" + key + "\" must be a whole number from " + std::to_string(lowest) +
+      " to " + std::to_string(highest);
+    return false;
+  }
+  *out = static_cast<int>(v);
+  return true;
+}
+}  // namespace
+
+std::optional<DriverConfig> parse_config(
+  const hardware_interface::HardwareInfo & info, std::string * why)
+{
+  std::string ignored;
+  if (!why) {why = &ignored;}
+  DriverConfig c;
+  const auto & p = info.hardware_parameters;
+
+  auto ip = text(p, "robot_ip");
+  if (!ip || ip->empty()) {*why = "missing parameter \"robot_ip\""; return std::nullopt;}
+  c.robot_ip = *ip;
+  auto type = text(p, "robot_type_name");
+  if (!type || type->empty()) {
+    *why = "missing parameter \"robot_type_name\" (what GetRobotTypeName must answer)";
+    return std::nullopt;
+  }
+  c.robot_type_name = *type;
+  for (auto [key, field] : {
+      std::pair<const char *, std::string *>{"provider", &c.provider},
+      {"machine", &c.machine}, {"option", &c.option}, {"robot_name", &c.robot_name},
+      {"motor_state_command", &c.motor_state_command},
+      {"error_count_command", &c.error_count_command}})
+  {
+    if (auto s = text(p, key)) {*field = *s;}
+  }
+
+  int port = c.port;
+  if (!whole(p, "port", &port, 1, 65535, why)) {return std::nullopt;}
+  c.port = static_cast<std::uint16_t>(port);
+  if (!whole(p, "connect_timeout_ms", &c.connect_timeout_ms, 1, 60000, why) ||
+    !whole(p, "call_timeout_ms", &c.call_timeout_ms, 1, 10000, why) ||
+    !whole(p, "read_wait_ms", &c.read_wait_ms, 0, 1000, why) ||
+    !whole(p, "motor_state_bit", &c.motor_state_bit, 0, 31, why))
+  {
+    return std::nullopt;
+  }
+  if (c.read_wait_ms >= c.call_timeout_ms) {
+    *why = "read_wait_ms must be shorter than call_timeout_ms";
+    return std::nullopt;
+  }
+  int values = static_cast<int>(c.joint_values);
+  if (!whole(p, "joint_values", &values, static_cast<int>(kArmJoints), 32, why)) {
+    return std::nullopt;
+  }
+  c.joint_values = static_cast<std::size_t>(values);
+
+  if (!positive(p, "max_step_rad", &c.max_step_rad, true, why) ||
+    !positive(p, "still_window_s", &c.still_window_s, false, why) ||
+    !positive(p, "still_tolerance_rad", &c.still_tolerance_rad, false, why) ||
+    !positive(p, "still_max_gap_s", &c.still_max_gap_s, false, why) ||
+    !positive(p, "resume_timeout_s", &c.resume_timeout_s, false, why))
+  {
+    return std::nullopt;
+  }
+
+  if (info.joints.size() != kArmJoints) {
+    *why = "the description names " + std::to_string(info.joints.size()) +
+      " joints; COBOTTA has 6";
+    return std::nullopt;
+  }
+  for (std::size_t i = 0; i < kArmJoints; ++i) {
+    const auto & joint = info.joints[i];
+    std::string jwhy;
+    // Joint limits: finite and lower < upper. The lower may be negative.
+    if (!number(joint.parameters, "min_rad", &c.min_rad[i], true, &jwhy) ||
+      !number(joint.parameters, "max_rad", &c.max_rad[i], true, &jwhy))
+    {
+      *why = "joint " + joint.name + ": " + jwhy;
+      return std::nullopt;
+    }
+    if (!(c.min_rad[i] < c.max_rad[i])) {
+      *why = "joint " + joint.name + ": min_rad must be below max_rad";
+      return std::nullopt;
+    }
+  }
+  return c;
+}
+
+}  // namespace cobotta_driver

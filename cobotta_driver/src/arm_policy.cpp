@@ -1,0 +1,120 @@
+#include "cobotta_driver/arm_policy.hpp"
+
+#include <cmath>
+#include <cstdio>
+
+namespace cobotta_driver
+{
+
+bool all_finite(const Joints & j)
+{
+  for (double v : j) {
+    if (!std::isfinite(v)) {return false;}
+  }
+  return true;
+}
+
+double largest_difference(const Joints & a, const Joints & b)
+{
+  double out = 0.0;
+  for (std::size_t i = 0; i < kArmJoints; ++i) {
+    const double d = std::fabs(a[i] - b[i]);
+    if (!std::isfinite(d)) {return INFINITY;}
+    out = std::max(out, d);
+  }
+  return out;
+}
+
+std::string judge_command(const DriverConfig & config, const Joints & command,
+  const Joints & last_sent)
+{
+  if (!all_finite(command)) {return "the command is not finite";}
+  for (std::size_t i = 0; i < kArmJoints; ++i) {
+    if (command[i] < config.min_rad[i] || command[i] > config.max_rad[i]) {
+      char text[160];
+      std::snprintf(text, sizeof(text), "joint %zu command %.4f rad is outside [%.4f, %.4f]",
+        i + 1, command[i], config.min_rad[i], config.max_rad[i]);
+      return text;
+    }
+  }
+  const double step = largest_difference(command, last_sent);
+  if (!(step <= config.max_step_rad)) {
+    char text[160];
+    std::snprintf(text, sizeof(text), "a step of %.4f rad in one cycle (max_step_rad %.4f)",
+      step, config.max_step_rad);
+    return text;
+  }
+  return "";
+}
+
+bool StopInference::feed(
+  const Joints & command, const std::optional<Joints> & reading, double moving_rad)
+{
+  if (!reading) {
+    previous_reading_.reset();
+    echoed_cycles_ = 0;
+    moved_ = false;
+    return false;
+  }
+  const bool moving = previous_reading_ &&
+    largest_difference(*reading, *previous_reading_) > moving_rad;
+  previous_reading_ = reading;
+  if (largest_difference(command, *reading) < 1e-9) {
+    // Whether the arm was moving when the command began to echo the reading.
+    if (echoed_cycles_ == 0) {moved_ = moving;}
+    ++echoed_cycles_;
+  } else {
+    echoed_cycles_ = 0;
+    moved_ = false;
+  }
+  return echoed_cycles_ >= 2 && moved_;
+}
+
+void StopInference::reset()
+{
+  previous_reading_.reset();
+  echoed_cycles_ = 0;
+  moved_ = false;
+}
+
+void StillWindow::add(Clock::time_point at, const Joints & reading)
+{
+  readings_.emplace_back(at, reading);
+  // Kept a little longer than any window that is asked about.
+  while (readings_.size() > 1 && at - readings_.front().first > std::chrono::seconds(5)) {
+    readings_.pop_front();
+  }
+}
+
+void StillWindow::miss() {readings_.clear();}
+
+bool StillWindow::still(const DriverConfig & config, Clock::time_point now) const
+{
+  if (readings_.empty()) {return false;}
+  const auto window = std::chrono::duration<double>(config.still_window_s);
+  const auto gap = std::chrono::duration<double>(config.still_max_gap_s);
+  if (now - readings_.back().first > gap) {return false;}  // the newest is not fresh
+  // The readings in the window, and the one just before it (so the window is covered).
+  std::size_t first = readings_.size() - 1;
+  while (first > 0 && now - readings_[first].first < window) {--first;}
+  if (now - readings_[first].first < window) {return false;}  // not long enough yet
+  for (std::size_t i = first + 1; i < readings_.size(); ++i) {
+    if (readings_[i].first - readings_[i - 1].first > gap) {return false;}
+    if (!(largest_difference(readings_[i].second, readings_[first].second) <=
+      config.still_tolerance_rad))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ResumeGrant::admits(
+  const DriverConfig & config, const Joints & command, Clock::time_point now) const
+{
+  if (!start_) {return false;}
+  if (now - at_ > std::chrono::duration<double>(config.resume_timeout_s)) {return false;}
+  return largest_difference(command, *start_) <= config.max_step_rad;
+}
+
+}  // namespace cobotta_driver

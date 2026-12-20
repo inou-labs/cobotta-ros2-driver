@@ -1,0 +1,41 @@
+# 既定のチェック。ハードウェアも認証情報も要らない。
+#
+# build-and-test：ros:jazzy のコンテナで cobotta_driver をビルドし、colcon test を走らせる。
+# test_cobotta_system は 127.0.0.1 の偽の COBOTTA（cobotta_driver/test/fake_cobotta.cpp）だけを相手にする。
+# 偽物で通ることは、実機の確認にはならない。
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: ["release/**", "hotfix/**"]
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container: ros:jazzy
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src/cobotta-ros2-driver
+      - name: rosdep
+        shell: bash
+        run: |
+          apt-get update
+          rosdep update --rosdistro jazzy
+          rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
+      - name: build and test
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --event-handlers console_direct- --cmake-args -DBUILD_TESTING=ON
+          colcon test --event-handlers console_direct+ --return-code-on-test-failure
+          colcon test-result --verbose
