@@ -202,6 +202,16 @@ CallbackReturn CobottaHand::on_activate(const rclcpp_lifecycle::State &)
   if (!std::isfinite(last_stop_seen_)) {last_stop_seen_ = 0.0;}
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    // A request or stop written while inactive is skipped, and answered as never started, so
+    // whoever wrote it is not left waiting for a number that will never come.
+    if (std::isfinite(seq_command_) && seq_command_ > done_seq_) {
+      done_seq_ = seq_command_;
+      done_ = Outcome{HandResult::kCancelled, kNan};
+    }
+    if (std::isfinite(stop_command_) && stop_command_ > stop_done_seq_) {
+      stop_done_seq_ = stop_command_;
+      stop_done_ = Outcome{HandResult::kCancelled, kNan};
+    }
     // Not known until two reads say the fingers are still (design §5).
     status_ = status_ == HandStatus::kBlocked ? HandStatus::kBlocked : HandStatus::kUnknown;
     pending_.reset();
@@ -547,11 +557,12 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
     auto r = read_hand();
     if (!r) {return std::nullopt;}
     const auto now = Clock::now();
-    if (settled(previous, *r) && now >= not_before) {return r;}
+    // Past the deadline is a timeout, even if this late read says still.
     if (now > deadline) {
       *timed_out = true;
       return std::nullopt;
     }
+    if (settled(previous, *r) && now >= not_before) {return r;}
   }
 }
 
@@ -635,6 +646,12 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (status_ != HandStatus::kReady) {return Outcome{HandResult::kNotReady, kNan};}
+    if (steady_ns() >= board_->hand_fresh_until_ns) {
+      // Not read for too long (the worker stalled): it may have been moved meanwhile.
+      status_ = HandStatus::kUnknown;
+      settle_board();
+      return Outcome{HandResult::kNotReady, kNan};
+    }
   }
   // Said first, then the arm looked at (the arm does the same the other way round): the hand does
   // not start while the arm enters slave mode.
@@ -657,6 +674,9 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
     status_ = HandStatus::kUnknown;
     return Outcome{HandResult::kCancelled, kNan};
   }
+  // The read that ended the request is a current read too.
+  board_->hand_fresh_until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+    (r->at + max_read_gap()).time_since_epoch()).count();
   if (stopped) {return Outcome{HandResult::kStopped, r->width_mm};}
   if (request.kind == kMove) {
     if (std::fabs(r->width_mm - request.width_mm) <= config_.width_tolerance_mm) {

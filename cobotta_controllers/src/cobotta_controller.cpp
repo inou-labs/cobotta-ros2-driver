@@ -419,7 +419,14 @@ void CobottaController::respond_loop()
     }
     if (answers.empty()) {continue;}
     lock.unlock();
-    for (const auto & answer : answers) {send(answer.which, answer.header, answer.result, "");}
+    for (const auto & answer : answers) {
+      try {
+        send(answer.which, answer.header, answer.result, "");
+      } catch (const std::exception & e) {
+        // The caller is not answered; nothing is sent to the hardware again for it.
+        RCLCPP_ERROR(get_node()->get_logger(), "Could not answer a service call: %s", e.what());
+      }
+    }
     lock.lock();
   }
 }
@@ -431,7 +438,10 @@ controller_interface::return_type CobottaController::update(
   std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
   if (lock.owns_lock()) {
     // The hand request.
-    if (hand_slot_.taken && !hand_slot_.answered) {
+    // Past its deadline and not written: never written late (the responder answers it).
+    const auto now = std::chrono::steady_clock::now();
+    auto late = [&](const Slot & slot) {return !slot.written && now >= slot.deadline;};
+    if (hand_slot_.taken && !hand_slot_.answered && !late(hand_slot_)) {
       if (!hand_slot_.written) {
         const bool move = hand_slot_.kind == 1;
         if (put(command_interfaces_[kKind], hand_slot_.kind) &&
@@ -489,7 +499,9 @@ controller_interface::return_type CobottaController::update(
     }
     // The resume: the start first (the driver reads it when it sees the new resume_request); it
     // is answered by being written.
-    if (resume_slot_.taken && !resume_slot_.answered && !resume_slot_.written) {
+    if (resume_slot_.taken && !resume_slot_.answered && !resume_slot_.written &&
+      !late(resume_slot_))
+    {
       bool ok = true;
       for (std::size_t i = 0; i < 6; ++i) {
         ok = ok && put(command_interfaces_[kResumeStart1 + i], resume_slot_.start_rad[i]);

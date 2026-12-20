@@ -353,11 +353,15 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
   // Activated again (after a deactivate, which left slave mode): it starts held, and enters
   // only by the resume path, like after any stop. Only the first activation enters directly.
   // The hand moving, or not yet known to be still: it starts held too (board.hpp).
-  const bool enter_now = !activated_before_ && hand_lets_enter();
+  const bool may_enter = !activated_before_ && hand_lets_enter();
   if (!robot_execute("slvSendFormat", bcap::i4(kSendFormatNone), &r, &why) ||
-    !robot_execute("slvRecvFormat", bcap::i4(kRecvFormatJoint), &r, &why) ||
-    (enter_now && !robot_execute("slvChangeMode", bcap::i4(kSlaveModeSyncJoint), &r, &why)))
+    !robot_execute("slvRecvFormat", bcap::i4(kRecvFormatJoint), &r, &why))
   {
+    return refuse(why);
+  }
+  // Looked at again right before entering: the hand may have changed while the formats went out.
+  const bool enter_now = may_enter && hand_lets_enter();
+  if (enter_now && !robot_execute("slvChangeMode", bcap::i4(kSlaveModeSyncJoint), &r, &why)) {
     return refuse(why);
   }
   position_states_rad_ = *reading;
@@ -719,6 +723,7 @@ bool CobottaSystem::hand_lets_enter()
   if (config_.with_hand && !board_->hand_registered) {return false;}  // not configured yet
   // A registered hand is believed only while its reads keep coming.
   if (board_->hand_registered && steady_ns() >= board_->hand_fresh_until_ns) {return false;}
+  if (board_->hand_faulted()) {return false;}
   return !board_->hand_unsettled;
 }
 

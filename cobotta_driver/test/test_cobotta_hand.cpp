@@ -196,6 +196,40 @@ TEST_F(CobottaHandTest, AGapInTheReadsTakesReadyAway)
   EXPECT_TRUE(ready());
 }
 
+TEST_F(CobottaHandTest, ARequestWrittenWhileInactiveIsAnsweredCancelled)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  // Written while inactive (write() does not run then).
+  set("request_kind", kMove);
+  set("request_width_mm", 10.0);
+  set("request_speed_mm_s", 20.0);
+  set("request_seq", 1.0);
+  ASSERT_TRUE(activate());
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  hw->read(time, rclcpp::Duration(0, 8000000));
+  EXPECT_EQ(get("request_done"), 1.0);
+  EXPECT_EQ(get("request_result"), code(HandResult::kCancelled));
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
+}
+
+TEST_F(CobottaHandTest, DoesNotStartOnAStaleRead)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  // The worker renews the read's freshness about every hand_poll_ms; made stale right before
+  // the request, it is caught on almost every try (a few tries for the rare renewal in between).
+  bool refused = false;
+  for (int i = 0; i < 5 && !refused; ++i) {
+    ASSERT_TRUE(ready());
+    board->hand_fresh_until_ns = steady_ns() - 1;
+    refused = request(kMove, 25.0 + i, 20.0) == code(HandResult::kNotReady);
+  }
+  EXPECT_TRUE(refused);
+}
+
 TEST_F(CobottaHandTest, DeactivatingAnswersARequestNotStarted)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
