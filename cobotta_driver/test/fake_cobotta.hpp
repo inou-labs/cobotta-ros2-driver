@@ -22,7 +22,8 @@ namespace cobotta_driver
 class FakeCobotta
 {
 public:
-  FakeCobotta();
+  // port 0: any free port (see port()).
+  explicit FakeCobotta(int port = 0);
   ~FakeCobotta();
   FakeCobotta(const FakeCobotta &) = delete;
   FakeCobotta & operator=(const FakeCobotta &) = delete;

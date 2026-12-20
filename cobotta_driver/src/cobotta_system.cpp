@@ -1,5 +1,6 @@
 #include "cobotta_driver/cobotta_system.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -24,12 +25,25 @@ constexpr std::int32_t kSlaveModeOff = 0;
 constexpr std::int32_t kSendFormatNone = 0;
 constexpr std::int32_t kRecvFormatJoint = 0x0002;
 constexpr const char * kGpio = "arm";
+
+// One finite whole number in [lowest, highest] from a reply, or nullopt. Checked before any
+// conversion to an integer (a NaN or an infinity converted is undefined).
+std::optional<double> one_whole(const bcap::Reply & reply, double lowest, double highest)
+{
+  if (reply.values.size() != 1) {return std::nullopt;}
+  auto n = bcap::numbers_of(reply.values[0]);
+  if (!n || n->size() != 1) {return std::nullopt;}
+  const double v = (*n)[0];
+  if (!std::isfinite(v) || v != std::floor(v) || v < lowest || v > highest) {return std::nullopt;}
+  return v;
+}
 }  // namespace
 
 CobottaSystem::~CobottaSystem()
 {
-  if (connected_) {
-    finish_in_flight_blocking();
+  if (connected_ && !faulted_) {
+    std::string ignored;
+    finish_in_flight_blocking(&ignored);
     if (mode_ == Mode::kSlave || mode_ == Mode::kLeaving || mode_ == Mode::kEntering) {
       bcap::Reply r;
       std::string why;
@@ -101,14 +115,13 @@ std::optional<Joints> CobottaSystem::joints_of(const bcap::Reply & reply, std::s
 
 bool CobottaSystem::motors_on(const bcap::Reply & reply, std::string * why) const
 {
-  std::optional<std::vector<double>> n;
-  if (reply.values.size() == 1) {n = bcap::numbers_of(reply.values[0]);}
-  if (!n || n->size() != 1 || (*n)[0] != std::floor((*n)[0])) {
-    *why = config_.motor_state_command + " did not answer one whole number";
+  auto n = one_whole(reply, -2147483648.0, 4294967295.0);
+  if (!n) {
+    *why = std::string(kMotorStateCommand) + " did not answer one 32-bit whole number";
     return false;
   }
-  const auto word = static_cast<std::int64_t>((*n)[0]);
-  if (((word >> config_.motor_state_bit) & 1) == 0) {
+  const auto word = static_cast<std::int64_t>(*n);
+  if (((word >> kMotorStateBit) & 1) == 0) {
     *why = "the motors are off: turn them on at the pendant";
     return false;
   }
@@ -118,13 +131,12 @@ bool CobottaSystem::motors_on(const bcap::Reply & reply, std::string * why) cons
 std::optional<double> CobottaSystem::error_count(const bcap::Reply & reply, std::string * why)
 const
 {
-  std::optional<std::vector<double>> n;
-  if (reply.values.size() == 1) {n = bcap::numbers_of(reply.values[0]);}
-  if (!n || n->size() != 1 || !((*n)[0] >= 0)) {
-    *why = config_.error_count_command + " did not answer a count";
+  auto n = one_whole(reply, 0.0, 1e9);
+  if (!n) {
+    *why = std::string(kErrorCountCommand) + " did not answer a count";
     return std::nullopt;
   }
-  return (*n)[0];
+  return n;
 }
 
 CallbackReturn CobottaSystem::on_init(const hardware_interface::HardwareInfo & info)
@@ -206,19 +218,17 @@ CallbackReturn CobottaSystem::on_configure(const rclcpp_lifecycle::State &)
   {
     return fail("Controller_Connect: " + why);
   }
-  std::optional<std::vector<double>> handle;
-  if (r.values.size() == 1) {handle = bcap::numbers_of(r.values[0]);}
-  if (!handle || handle->size() != 1) {return fail("Controller_Connect returned no handle");}
-  controller_handle_ = static_cast<std::uint32_t>((*handle)[0]);
+  auto handle = one_whole(r, 0.0, 4294967295.0);
+  if (!handle) {return fail("Controller_Connect returned no handle");}
+  controller_handle_ = static_cast<std::uint32_t>(*handle);
   if (!call(bcap::kControllerGetRobot, {bcap::ui4(controller_handle_),
       bcap::bstr(config_.robot_name), bcap::bstr("")}, &r, &why))
   {
     return fail("Controller_GetRobot: " + why);
   }
-  handle.reset();
-  if (r.values.size() == 1) {handle = bcap::numbers_of(r.values[0]);}
-  if (!handle || handle->size() != 1) {return fail("Controller_GetRobot returned no handle");}
-  robot_handle_ = static_cast<std::uint32_t>((*handle)[0]);
+  handle = one_whole(r, 0.0, 4294967295.0);
+  if (!handle) {return fail("Controller_GetRobot returned no handle");}
+  robot_handle_ = static_cast<std::uint32_t>(*handle);
   connected_ = true;
   // What it says it is: the model only (design §4: the unit and the firmware are not read).
   if (!robot_execute("GetRobotTypeName", bcap::empty(), &r, &why)) {return fail(why);}
@@ -235,7 +245,7 @@ CallbackReturn CobottaSystem::on_configure(const rclcpp_lifecycle::State &)
 
 CallbackReturn CobottaSystem::on_cleanup(const rclcpp_lifecycle::State &)
 {
-  if (connected_ && link_.is_open()) {
+  if (!faulted_ && connected_ && link_.is_open()) {
     bcap::Reply r;
     std::string why;
     call(bcap::kRobotRelease, {bcap::ui4(robot_handle_)}, &r, &why);
@@ -245,7 +255,7 @@ CallbackReturn CobottaSystem::on_cleanup(const rclcpp_lifecycle::State &)
   connected_ = false;
   link_.close();
   position_states_rad_.fill(kNan);
-  return CallbackReturn::SUCCESS;
+  return faulted_ ? CallbackReturn::ERROR : CallbackReturn::SUCCESS;
 }
 
 CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
@@ -261,9 +271,9 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
       return CallbackReturn::FAILURE;
     };
   // Read, never switched or cleared (design §2, §4).
-  if (!controller_execute(config_.motor_state_command, &r, &why)) {return refuse(why);}
+  if (!controller_execute(kMotorStateCommand, &r, &why)) {return refuse(why);}
   if (!motors_on(r, &why)) {return refuse(why);}
-  if (!controller_execute(config_.error_count_command, &r, &why)) {return refuse(why);}
+  if (!controller_execute(kErrorCountCommand, &r, &why)) {return refuse(why);}
   auto errors = error_count(r, &why);
   if (!errors) {return refuse(why);}
   if (*errors > 0) {
@@ -301,45 +311,54 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
   return CallbackReturn::SUCCESS;
 }
 
-void CobottaSystem::finish_in_flight_blocking()
+bool CobottaSystem::finish_in_flight_blocking(std::string * why)
 {
-  if (!link_.in_flight()) {return;}
+  if (!link_.in_flight()) {return true;}
   bcap::Reply r;
-  std::string why;
   const auto until = link_.sent_at() + std::chrono::milliseconds(config_.call_timeout_ms);
-  if (link_.poll(until, &r, &why) != BcapLink::Poll::kReply) {link_.close();}
+  const auto got = link_.poll(until, &r, why);
   in_flight_ = Ask::kNone;
+  if (got == BcapLink::Poll::kReply) {return true;}
+  if (got == BcapLink::Poll::kWaiting) {*why = "no reply within call_timeout_ms";}
+  link_.close();
+  return false;
 }
 
 CallbackReturn CobottaSystem::on_deactivate(const rclcpp_lifecycle::State &)
 {
-  if (link_.is_open()) {
-    finish_in_flight_blocking();
+  // Any failure on the way out is a fault like one in the cycle: latched, and this instance is
+  // not configured or activated again (whether the arm left slave mode is not known).
+  if (!faulted_ && link_.is_open()) {
     bcap::Reply r;
     std::string why;
-    if (link_.is_open() && mode_ != Mode::kHeld && mode_ != Mode::kCheckMotor &&
+    if (!finish_in_flight_blocking(&why)) {
+      raise_fault("deactivating: the call in flight was not answered (" + why +
+        "): whether it reached the arm is unknown");
+    }
+    if (!faulted_ && mode_ != Mode::kHeld && mode_ != Mode::kCheckMotor &&
       mode_ != Mode::kCheckErrors)
     {
       if (!robot_execute("slvChangeMode", bcap::i4(kSlaveModeOff), &r, &why)) {
-        RCLCPP_ERROR(logger_, "Leaving slave mode: %s", why.c_str());
+        raise_fault("deactivating: leaving slave mode failed: " + why);
       }
     }
-    if (link_.is_open() && arm_taken_) {
+    if (!faulted_ && arm_taken_) {
       if (!robot_execute("GiveArm", bcap::empty(), &r, &why)) {
-        RCLCPP_ERROR(logger_, "%s", why.c_str());
+        raise_fault("deactivating: " + why);
       }
     }
   }
   arm_taken_ = false;
-  become(Mode::kHeld);
+  if (!faulted_) {become(Mode::kHeld);}
   position_states_rad_.fill(kNan);
-  return CallbackReturn::SUCCESS;
+  return faulted_ ? CallbackReturn::ERROR : CallbackReturn::SUCCESS;
 }
 
 CallbackReturn CobottaSystem::on_shutdown(const rclcpp_lifecycle::State & s)
 {
-  on_deactivate(s);
-  return on_cleanup(s);
+  const auto deactivated = on_deactivate(s);
+  const auto cleaned = on_cleanup(s);
+  return deactivated == CallbackReturn::SUCCESS ? cleaned : deactivated;
 }
 
 CallbackReturn CobottaSystem::on_error(const rclcpp_lifecycle::State &)
@@ -390,16 +409,16 @@ bool CobottaSystem::send(Ask ask)
       break;
     case Ask::kMotor:
       func = bcap::kControllerExecute;
-      args = {ctrl, bcap::bstr(config_.motor_state_command), bcap::empty()};
+      args = {ctrl, bcap::bstr(kMotorStateCommand), bcap::empty()};
       break;
     case Ask::kErrors:
       func = bcap::kControllerExecute;
-      args = {ctrl, bcap::bstr(config_.error_count_command), bcap::empty()};
+      args = {ctrl, bcap::bstr(kErrorCountCommand), bcap::empty()};
       break;
     case Ask::kNone: return false;
   }
   std::string why;
-  if (!link_.send(func, args, &why)) {
+  if (!link_.send(func, args, config_.call_timeout_ms, &why)) {
     raise_fault("sending: " + why);
     return false;
   }
@@ -433,6 +452,9 @@ void CobottaSystem::handle(const bcap::Reply & reply, bool * delivered)
           raise_fault(why);
           return;
         }
+        // A slvMove sent before the stop began measures the arm from before it: not handed
+        // out. What is handed out after a stop starts with the CurJnt read outside slave mode.
+        if (ask == Ask::kSlvMove && mode_ != Mode::kSlave) {return;}
         deliver(*reading);
         *delivered = true;
         return;
@@ -471,14 +493,15 @@ void CobottaSystem::handle(const bcap::Reply & reply, bool * delivered)
         become(Mode::kHeld);
         return;
       }
-      // Entered. Its first command is judged against where the arm is.
+      // Entered. Its first command is judged against where the arm is, and must still be the
+      // granted start (write() checks before sending it).
       if (last_reading_rad_) {last_sent_rad_ = *last_reading_rad_;}
       stop_inference_.reset();
       if (hold_wanted_) {
-        held_command_rad_ = position_commands_rad_;
-        become(Mode::kLeaving);
+        begin_leaving(position_commands_rad_);
       } else {
         become(Mode::kSlave);
+        first_move_pending_ = true;
       }
       return;
     case Ask::kNone:
@@ -496,10 +519,23 @@ return_type CobottaSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
   if (!faulted_ && link_.in_flight()) {
     bcap::Reply reply;
     std::string why;
-    switch (link_.poll(now + std::chrono::milliseconds(config_.read_wait_ms), &reply, &why)) {
-      case BcapLink::Poll::kReply: handle(reply, &delivered); break;
+    const auto call_deadline =
+      link_.sent_at() + std::chrono::milliseconds(config_.call_timeout_ms);
+    const auto until = std::min(now + std::chrono::milliseconds(config_.read_wait_ms),
+        call_deadline);
+    switch (link_.poll(until, &reply, &why)) {
+      case BcapLink::Poll::kReply:
+        // Past the communication deadline, a reply is not taken: the call already counts as
+        // lost, whatever came back.
+        if (Clock::now() > call_deadline) {
+          raise_fault("the reply came after call_timeout_ms (" +
+            std::to_string(config_.call_timeout_ms) + " ms): not taken");
+          break;
+        }
+        handle(reply, &delivered);
+        break;
       case BcapLink::Poll::kWaiting:
-        if (Clock::now() - link_.sent_at() > std::chrono::milliseconds(config_.call_timeout_ms)) {
+        if (Clock::now() >= call_deadline) {
           raise_fault("no reply within call_timeout_ms (" + std::to_string(config_.call_timeout_ms) +
             " ms): whether the last command reached the arm is unknown");
         }
@@ -520,9 +556,13 @@ return_type CobottaSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
 void CobottaSystem::take_gpio_requests()
 {
   if (hold_request_ != hold_request_seen_) {
+    // A hold wins: a resume that changed in the same cycle is taken and thrown away. Only a
+    // later resume can enter again.
     hold_request_seen_ = hold_request_;
+    resume_request_seen_ = resume_request_;
     hold_wanted_ = true;
     grant_.drop();
+    return;
   }
   if (resume_request_ != resume_request_seen_) {
     resume_request_seen_ = resume_request_;
@@ -538,6 +578,9 @@ void CobottaSystem::begin_leaving(const Joints & command)
 {
   held_command_rad_ = command;
   grant_.drop();
+  first_move_pending_ = false;
+  // The still window is filled again from readings after the stop only.
+  still_.reset();
   become(Mode::kLeaving);
 }
 
@@ -563,7 +606,20 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
         }
         // The reply to the last slvMove has not come within the cycle: this cycle is missed.
         if (link_.in_flight()) {break;}
-        if (send(Ask::kSlvMove)) {last_sent_rad_ = command;}
+        // The first move after entering: the grant is checked again here, at the moment the arm
+        // would start (the command may have changed while the motors and errors were read).
+        if (first_move_pending_ && !grant_.admits(config_, command, now)) {
+          RCLCPP_WARN(logger_, "The first command is not the granted start any more: stopping");
+          begin_leaving(command);
+          break;
+        }
+        if (send(Ask::kSlvMove)) {
+          last_sent_rad_ = command;
+          if (first_move_pending_) {
+            first_move_pending_ = false;
+            grant_.drop();  // used
+          }
+        }
         break;
       }
     case Mode::kHeld: {
@@ -582,7 +638,8 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
         {
           break;
         }
-        grant_.drop();
+        // The grant is kept until the first slvMove, and checked again before entering and
+        // before that move.
         become(Mode::kCheckMotor);
         break;
       }
@@ -599,7 +656,16 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
     if (mode_ == Mode::kLeaving) {ask = Ask::kLeave;}
     if (mode_ == Mode::kCheckMotor) {ask = Ask::kMotor;}
     if (mode_ == Mode::kCheckErrors) {ask = Ask::kErrors;}
-    if (mode_ == Mode::kEntering) {ask = Ask::kEnter;}
+    if (mode_ == Mode::kEntering) {
+      // Checked again just before entering: still granted, not expired, the same start.
+      if (grant_.admits(config_, command, now)) {
+        ask = Ask::kEnter;
+      } else {
+        RCLCPP_WARN(logger_, "The resume expired or the command changed: not entering");
+        grant_.drop();
+        become(Mode::kHeld);
+      }
+    }
     if (ask != Ask::kNone && send(ask)) {sent_for_mode_ = true;}
   }
   // A hold while checking: back to held (an entry already sent is left by its reply's handler).
@@ -612,3 +678,7 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
 }
 
 }  // namespace cobotta_driver
+
+#include "pluginlib/class_list_macros.hpp"
+
+PLUGINLIB_EXPORT_CLASS(cobotta_driver::CobottaSystem, hardware_interface::SystemInterface)

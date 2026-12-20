@@ -28,7 +28,8 @@ void BcapLink::poison(std::string * why, const std::string & what)
   close();
 }
 
-bool BcapLink::send(std::int32_t func, const std::vector<bcap::Value> & args, std::string * why)
+bool BcapLink::send(
+  std::int32_t func, const std::vector<bcap::Value> & args, int timeout_ms, std::string * why)
 {
   if (!is_open()) {
     if (why) {*why = "the b-CAP connection is not open";}
@@ -47,14 +48,15 @@ bool BcapLink::send(std::int32_t func, const std::vector<bcap::Value> & args, st
     if (why) {*why = e.what();}
     return false;
   }
-  const auto io = socket_.send_all(frame, 1000);
+  // The call's deadline runs from the start of sending: a send that stalls uses it up.
+  sent_at_ = Clock::now();
+  const auto io = socket_.send_all(frame, timeout_ms);
   if (io != TcpSocket::Io::kOk) {
-    poison(why, "the b-CAP request could not be sent");
+    poison(why, "the b-CAP request could not be sent within " + std::to_string(timeout_ms) + " ms");
     return false;
   }
   in_flight_ = true;
   func_ = func;
-  sent_at_ = Clock::now();
   return true;
 }
 
@@ -109,8 +111,8 @@ bool BcapLink::call(
   std::int32_t func, const std::vector<bcap::Value> & args, int timeout_ms, bcap::Reply * reply,
   std::string * why)
 {
-  if (!send(func, args, why)) {return false;}
-  const auto until = Clock::now() + std::chrono::milliseconds(timeout_ms);
+  if (!send(func, args, timeout_ms, why)) {return false;}
+  const auto until = sent_at_ + std::chrono::milliseconds(timeout_ms);
   switch (poll(until, reply, why)) {
     case Poll::kReply: return true;
     case Poll::kWaiting:

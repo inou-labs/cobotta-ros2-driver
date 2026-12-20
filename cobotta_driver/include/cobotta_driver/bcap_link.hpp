@@ -35,7 +35,9 @@ public:
   bool is_open() const {return socket_.is_open() && !poisoned_;}
 
   // False (and the link poisoned) when it could not be sent, or when a call is still in flight.
-  bool send(std::int32_t func, const std::vector<bcap::Value> & args, std::string * why);
+  // Sending may take at most `timeout_ms` (the call's deadline, which starts here: sent_at()).
+  bool send(std::int32_t func, const std::vector<bcap::Value> & args, int timeout_ms,
+    std::string * why);
   // Waits until `until` for the reply to the call in flight. kReply fills `reply` and frees the
   // link for the next call; kWaiting leaves the call in flight; kFailed poisons the link.
   Poll poll(Clock::time_point until, bcap::Reply * reply, std::string * why);

@@ -2,7 +2,8 @@
 
 #include <cmath>
 #include <cstdlib>
-#include <map>
+#include <string>
+#include <unordered_map>
 
 namespace cobotta_driver
 {
@@ -82,11 +83,18 @@ std::optional<DriverConfig> parse_config(
   c.robot_type_name = *type;
   for (auto [key, field] : {
       std::pair<const char *, std::string *>{"provider", &c.provider},
-      {"machine", &c.machine}, {"option", &c.option}, {"robot_name", &c.robot_name},
-      {"motor_state_command", &c.motor_state_command},
-      {"error_count_command", &c.error_count_command}})
+      {"machine", &c.machine}, {"option", &c.option}, {"robot_name", &c.robot_name}})
   {
     if (auto s = text(p, key)) {*field = *s;}
+  }
+  // These were parameters once. A description that still sets them is refused rather than
+  // silently ignored: what is read is fixed (config.hpp).
+  for (const char * key : {"motor_state_command", "motor_state_bit", "error_count_command"}) {
+    if (text(p, key)) {
+      *why = std::string("parameter \"") + key + "\" is not accepted: the driver reads " +
+        kMotorStateCommand + " and " + kErrorCountCommand + " only";
+      return std::nullopt;
+    }
   }
 
   int port = c.port;
@@ -94,8 +102,7 @@ std::optional<DriverConfig> parse_config(
   c.port = static_cast<std::uint16_t>(port);
   if (!whole(p, "connect_timeout_ms", &c.connect_timeout_ms, 1, 60000, why) ||
     !whole(p, "call_timeout_ms", &c.call_timeout_ms, 1, 10000, why) ||
-    !whole(p, "read_wait_ms", &c.read_wait_ms, 0, 1000, why) ||
-    !whole(p, "motor_state_bit", &c.motor_state_bit, 0, 31, why))
+    !whole(p, "read_wait_ms", &c.read_wait_ms, 0, 1000, why))
   {
     return std::nullopt;
   }
@@ -131,6 +138,20 @@ std::optional<DriverConfig> parse_config(
       !number(joint.parameters, "max_rad", &c.max_rad[i], true, &jwhy))
     {
       *why = "joint " + joint.name + ": " + jwhy;
+      return std::nullopt;
+    }
+    // Which controller axis this joint is. Joints are sent in the description's order, so the
+    // i-th joint must say it is axis i+1: a description with two joints swapped is refused
+    // instead of moving the wrong axis.
+    double axis = 0.0;
+    if (!number(joint.parameters, "axis", &axis, true, &jwhy)) {
+      *why = "joint " + joint.name + ": " + jwhy;
+      return std::nullopt;
+    }
+    if (axis != static_cast<double>(i + 1)) {
+      *why = "joint " + joint.name + " is number " + std::to_string(i + 1) +
+        " in the description but says axis " + std::to_string(axis) +
+        ": list the joints in axis order (1 to 6)";
       return std::nullopt;
     }
     if (!(c.min_rad[i] < c.max_rad[i])) {

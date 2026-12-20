@@ -12,14 +12,15 @@ provider: CaoProv.DENSO.VRC
 machine: localhost
 option: ""
 robot_name: Arm
-motor_state_command: SysState    # read only: Controller_Execute, bit 2 is "the motors are on"
-motor_state_bit: 2
-error_count_command: GetCurErrorCount  # read only
+# What is read before entering slave mode is fixed in the driver (SysState bit 2,
+# GetCurErrorCount), not set here: a description that names them is refused.
 joint_values: 8                  # CurJnt and slvMove carry 8 values on COBOTTA (6 joints + 2)
 max_step_rad: 0.02               # the largest change of a joint's command in one cycle
 still_window_s: 0.3              # still, the supervisor's way (inou_arm_supervisor's still_*)
 still_tolerance_rad: 0.002
 still_max_gap_s: 0.02
 resume_timeout_s: 1.0            # how long the supervisor's resume holds
-# Per joint (<joint> <param>s): min_rad, max_rad — the travel the driver allows (inside the
-# URDF's limits; the supervisor's config/cobotta.yaml holds the same).
+# Per joint (<joint> <param>s), in axis order:
+#   axis: 1..6, the controller axis; the i-th joint must say i (two joints swapped are refused)
+#   min_rad, max_rad: the travel the driver allows (inside the URDF's limits; the supervisor's
+#   config/cobotta.yaml holds the same).

@@ -14,6 +14,12 @@ namespace cobotta_driver
 
 constexpr std::size_t kArmJoints = 6;
 
+// What the driver reads before it enters slave mode. Fixed, not parameters: a string that reaches
+// Controller_Execute could name a command that changes the controller (ClearError, Motor).
+constexpr const char * kMotorStateCommand = "SysState";  // bit 2: the motors are on
+constexpr int kMotorStateBit = 2;
+constexpr const char * kErrorCountCommand = "GetCurErrorCount";
+
 struct DriverConfig
 {
   std::string robot_ip;
@@ -30,11 +36,6 @@ struct DriverConfig
   std::string machine = "localhost";
   std::string option;
   std::string robot_name = "Arm";
-  // Whether the motors are on: Controller_Execute(motor_state_command), this bit of its answer.
-  std::string motor_state_command = "SysState";
-  int motor_state_bit = 2;
-  // How many errors the controller holds: Controller_Execute(error_count_command).
-  std::string error_count_command = "GetCurErrorCount";
   // How many values CurJnt and slvMove carry (6 joints and 2 more on COBOTTA, measured
   // 2026-11-02). The extra values are sent back as they were read.
   std::size_t joint_values = 8;

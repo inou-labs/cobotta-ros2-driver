@@ -51,14 +51,16 @@ bool StopInference::feed(
   const Joints & command, const std::optional<Joints> & reading, double moving_rad)
 {
   if (!reading) {
-    previous_reading_.reset();
     echoed_cycles_ = 0;
     moved_ = false;
     return false;
   }
-  const bool moving = previous_reading_ &&
-    largest_difference(*reading, *previous_reading_) > moving_rad;
-  previous_reading_ = reading;
+  bool moving = false;
+  for (const auto & earlier : recent_) {
+    moving = moving || largest_difference(*reading, earlier) > moving_rad;
+  }
+  recent_.push_back(*reading);
+  if (recent_.size() > kMovingCycles) {recent_.pop_front();}
   if (largest_difference(command, *reading) < 1e-9) {
     // Whether the arm was moving when the command began to echo the reading.
     if (echoed_cycles_ == 0) {moved_ = moving;}
@@ -72,7 +74,7 @@ bool StopInference::feed(
 
 void StopInference::reset()
 {
-  previous_reading_.reset();
+  recent_.clear();
   echoed_cycles_ = 0;
   moved_ = false;
 }

@@ -51,6 +51,25 @@ TEST(Config, RefusesWhatIsMissingOrNotFinite)
   EXPECT_FALSE(parse_config(description(p), &why));
 }
 
+TEST(Config, RefusesToBeToldWhatToSendAsAReading)
+{
+  // What is read is fixed: a description naming another command is refused, not obeyed.
+  std::string why;
+  for (const char * key : {"error_count_command", "motor_state_command", "motor_state_bit"}) {
+    auto p = test_params(5007);
+    p[key] = "ClearError";
+    EXPECT_FALSE(parse_config(description(p), &why)) << key;
+    EXPECT_NE(why.find(key), std::string::npos) << why;
+  }
+}
+
+TEST(Config, RefusesJointsOutOfAxisOrder)
+{
+  std::string why;
+  EXPECT_FALSE(parse_config(description(test_params(5007), true, true), &why));
+  EXPECT_NE(why.find("axis"), std::string::npos) << why;
+}
+
 TEST(JudgeCommand, RefusesNotFiniteOutsideAndTooLargeSteps)
 {
   auto c = config();
@@ -80,6 +99,17 @@ TEST(StopInference, StopsAnArmThatTrackedPerfectlyToo)
   EXPECT_FALSE(s.feed(at(0.1), at(0.05), 0.002));
   EXPECT_FALSE(s.feed(at(0.1), at(0.1), 0.002));
   EXPECT_TRUE(s.feed(at(0.1), at(0.1), 0.002));
+}
+
+TEST(StopInference, StopsASlowMoveToo)
+{
+  // 0.001 rad a cycle, under the 0.002 rad tolerance in any one cycle; a reading missed just
+  // before the cancel.
+  StopInference s;
+  for (int i = 0; i < 8; ++i) {EXPECT_FALSE(s.feed(at(0.001 * (i + 1)), at(0.001 * i), 0.002));}
+  EXPECT_FALSE(s.feed(at(0.009), std::nullopt, 0.002));
+  EXPECT_FALSE(s.feed(at(0.009), at(0.009), 0.002));
+  EXPECT_TRUE(s.feed(at(0.009), at(0.009), 0.002));
 }
 
 TEST(StopInference, DoesNotStopAnArmThatIsStill)

@@ -17,9 +17,12 @@ DENSO COBOTTA の ros2_control のハードウェアインタフェース（`cob
   いたら、slave mode を抜ける。止めた時の指令を覚え、それでは入り直さない。入り直すのは、`arm/resume_request` が変わり
   （`arm/resume_start_1..6` がその軌道の始点）、指令が保持の値から変わり、その始点と今の読みから `max_step_rad` の内、
   腕が静止していて、モータとエラーを読み直して良いときだけ。
-- 故障（答えが `call_timeout_ms` の内に無い・接続が切れた・`slvMove` が失敗した・指令が範囲の外や `max_step_rad` を超える・
-  NaN）：位置を NaN にし、`read`・`write` は ERROR を返し、接続を捨てる。**繋ぎ直さない**（同じインスタンスはもう起動しない）。
-  起動し直すのは腕を見た人。
+- 故障（答えが `call_timeout_ms` の内に無い、遅れて届いた・接続が切れた・`slvMove` が失敗した・指令が範囲の外や
+  `max_step_rad` を超える・NaN・止める時の `slvChangeMode` や `GiveArm` の失敗）：位置を NaN にし、`read`・`write`・
+  `on_deactivate` は ERROR を返し、接続を捨てる。**繋ぎ直さない**（同じインスタンスはもう構成も起動もしない）。起動し直すのは
+  腕を見た人。
+- 読むもの（`SysState`・`GetCurErrorCount`）は固定で、パラメータでは変えられない（`Controller_Execute` に任意の文を渡す口を
+  作らない）。関節は記述の順に `axis` 1〜6 を持たせ、順が違えば読み込まない。
 
 ## 段階 3 以降
 
@@ -33,4 +36,6 @@ colcon test && colcon test-result --verbose
 ```
 
 `test_bcap` は符号器を DENSO の Python の符号器が作る固定のバイト列と照らす（往復だけにしない）。`test_cobotta_system` は
-127.0.0.1 の偽の COBOTTA を相手にする。
+127.0.0.1 の偽の COBOTTA を相手にする。`test_jtc_with_fake.py` は本物の controller_manager と JTC を偽の COBOTTA に
+つなぎ、軌道を回す・取り消すと止まる・resume の無い軌道では動かない・resume（GPIO、段階 3 までは
+`gpio_controllers/GpioCommandController` が代わり）の後は動く、を見る。偽物で通ることは実機の確かめではない。

@@ -182,6 +182,33 @@ TEST_F(CobottaSystemTest, ALostReplyFaultsAndNothingMoreIsSent)
   EXPECT_EQ(hw->on_configure(state), CallbackReturn::FAILURE);  // nothing reconnects
 }
 
+TEST_F(CobottaSystemTest, ALateReplyIsNotTaken)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(5), return_type::OK);
+  fake.reply_delay_ms = 105;  // past call_timeout_ms (100)
+  EXPECT_EQ(run(40), return_type::ERROR);
+  const auto moves = fake.count("slvMove");
+  std::this_thread::sleep_for(150ms);
+  EXPECT_EQ(fake.count("slvMove"), moves);
+  EXPECT_TRUE(std::isnan(joint1()));
+  fake.reply_delay_ms = 0;
+}
+
+TEST_F(CobottaSystemTest, AFailureWhileDeactivatingFaultsAndLatches)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(5), return_type::OK);
+  fake.swallow_replies = true;
+  EXPECT_EQ(hw->on_deactivate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(state_of("arm/faulted"), 1.0);
+  fake.swallow_replies = false;
+  EXPECT_NE(hw->on_cleanup(state), CallbackReturn::SUCCESS);
+  EXPECT_EQ(hw->on_configure(state), CallbackReturn::FAILURE);
+}
+
 TEST_F(CobottaSystemTest, AClosedConnectionOrAFailedSlvMoveFaults)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
@@ -277,6 +304,53 @@ TEST_F(CobottaSystemTest, HoldsOnRequestAndResumesOnlyForTheGrantedStart)
   EXPECT_GE(fake.count("SysState"), 2u);
   EXPECT_GE(fake.count("GetCurErrorCount"), 2u);
   EXPECT_GT(fake.joints_deg()[0] * kPi / 180.0, here + 0.05);
+}
+
+TEST_F(CobottaSystemTest, AHoldInTheSameCycleAsAResumeWins)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(20), return_type::OK);
+  ASSERT_FALSE(hw->in_slave_mode());
+  const double here = joint1();
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(
+      state_of("joint_" + std::to_string(j) + "/position"));
+  }
+  const auto entries = fake.count("slvChangeMode");
+  (void)command("arm/hold_request").set_value(2.0);
+  (void)command("arm/resume_request").set_value(1.0);
+  ASSERT_EQ(run(30, [&](int) {set_joint1(here + 0.001);}), return_type::OK);
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(fake.count("slvChangeMode"), entries);
+}
+
+TEST_F(CobottaSystemTest, ACommandThatChangesWhileCheckingDoesNotStart)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(20), return_type::OK);
+  ASSERT_FALSE(hw->in_slave_mode());
+  const double here = joint1();
+  ASSERT_FALSE(std::isnan(here));
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(
+      state_of("joint_" + std::to_string(j) + "/position"));
+  }
+  // Granted for here + 0.019; while the motors and errors are read, the command becomes
+  // here - 0.019 (0.038 from the granted start).
+  (void)command("arm/resume_start_1").set_value(here + 0.019);
+  (void)command("arm/resume_request").set_value(1.0);
+  const auto moves = fake.count("slvMove");
+  const auto motor_reads = fake.count("SysState");
+  ASSERT_EQ(run(40, [&](int i) {set_joint1(i == 0 ? here + 0.019 : here - 0.019);}),
+    return_type::OK);
+  EXPECT_GT(fake.count("SysState"), motor_reads);  // it did get as far as the checks
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(fake.count("slvMove"), moves);
+  EXPECT_NEAR(fake.joints_deg()[0] * kPi / 180.0, here, 1e-6);
 }
 
 TEST_F(CobottaSystemTest, ANotFiniteReadingFaults)

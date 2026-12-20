@@ -106,14 +106,13 @@ TcpSocket::Io TcpSocket::receive(
     pollfd p{fd_, POLLIN, 0};
     int rc = ::poll(&p, 1, timeout_ms);
     if (rc == 0) {return Io::kTimedOut;}
-    if (rc < 0) {
-      if (errno == EINTR) {continue;}
-      return Io::kFailed;
-    }
+    // Interrupted: handed back as a timeout, so the caller waits only for what is left of its
+    // deadline rather than the whole timeout again.
+    if (rc < 0) {return errno == EINTR ? Io::kTimedOut : Io::kFailed;}
     ssize_t n = ::recv(fd_, buffer, capacity, 0);
     if (n == 0) {return Io::kClosed;}
     if (n < 0) {
-      if (errno == EAGAIN || errno == EINTR) {continue;}
+      if (errno == EAGAIN || errno == EINTR) {return Io::kTimedOut;}
       return errno == ECONNRESET ? Io::kClosed : Io::kFailed;
     }
     *received = static_cast<std::size_t>(n);

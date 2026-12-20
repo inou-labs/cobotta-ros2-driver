@@ -28,7 +28,7 @@ std::int64_t now_ns()
 }
 }  // namespace
 
-FakeCobotta::FakeCobotta()
+FakeCobotta::FakeCobotta(int port)
 {
   listen_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
   int one = 1;
@@ -36,7 +36,7 @@ FakeCobotta::FakeCobotta()
   sockaddr_in a{};
   a.sin_family = AF_INET;
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  a.sin_port = 0;
+  a.sin_port = htons(static_cast<std::uint16_t>(port));
   ::bind(listen_fd_, reinterpret_cast<sockaddr *>(&a), sizeof(a));
   ::listen(listen_fd_, 4);
   socklen_t len = sizeof(a);

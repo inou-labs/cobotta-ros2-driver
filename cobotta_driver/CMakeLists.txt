@@ -59,6 +59,12 @@ if(BUILD_TESTING)
   # installed.
   add_executable(fake_cobotta_server test/fake_cobotta_main.cpp)
   target_link_libraries(fake_cobotta_server fake_cobotta)
+
+  # A real controller_manager and joint_trajectory_controller against the fake.
+  find_package(launch_testing_ament_cmake REQUIRED)
+  add_launch_test(test/test_jtc_with_fake.py
+    TIMEOUT 180
+    ENV FAKE_COBOTTA=$<TARGET_FILE:fake_cobotta_server>)
 endif()
 
 ament_export_include_directories(include)

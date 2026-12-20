@@ -28,6 +28,8 @@ std::string judge_command(const DriverConfig & config, const Joints & command,
 // Design §4 "止めてほしいとき", the inferred path: the command has equalled the reading it was
 // handed for two cycles, and the arm was moving when that began (JTC cancelled a moving goal and
 // holds the reading). An arm already still whose command echoes its reading is left alone.
+// "Moving" is judged over the last kMovingCycles readings, so a slow move counts too; a missed
+// reading starts the echo count again but keeps that history.
 class StopInference
 {
 public:
@@ -36,8 +38,10 @@ public:
   bool feed(const Joints & command, const std::optional<Joints> & reading, double moving_rad);
   void reset();
 
+  static constexpr std::size_t kMovingCycles = 10;
+
 private:
-  std::optional<Joints> previous_reading_;
+  std::deque<Joints> recent_;
   int echoed_cycles_ = 0;
   bool moved_ = false;
 };

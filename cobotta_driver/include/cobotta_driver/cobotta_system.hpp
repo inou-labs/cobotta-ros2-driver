@@ -76,7 +76,7 @@ private:
   void become(Mode mode);
   void take_gpio_requests();
   void begin_leaving(const Joints & command);
-  void finish_in_flight_blocking();
+  bool finish_in_flight_blocking(std::string * why);
 
   rclcpp::Logger logger_ = rclcpp::get_logger("CobottaSystem");
   DriverConfig config_;
@@ -103,6 +103,7 @@ private:
   Ask in_flight_ = Ask::kNone;
   bool sent_for_mode_ = false;
   bool hold_wanted_ = false;
+  bool first_move_pending_ = false;  // entered; the granted start is not sent yet
   bool faulted_ = false;  // latched for the life of this instance
   std::string fault_;
 
