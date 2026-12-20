@@ -1,0 +1,26 @@
+# CobottaSystem's hardware parameters (the <hardware> <param>s of the ros2_control description).
+# A template: the values for THIS room's COBOTTA come from the Web app's cell
+# (cells/examples/real/cobotta.yaml), which says where each was read. Design:
+# docs/cobotta-driver-design.md. Nothing here switches the motors on or clears an error.
+robot_ip: 192.168.56.11          # the controller
+port: 5007                       # b-CAP
+connect_timeout_ms: 2000
+call_timeout_ms: 100             # the communication deadline: a call unanswered this long faults
+read_wait_ms: 6                  # the cycle deadline: how long read() waits within one 8 ms cycle
+robot_type_name: CVR038A1-NV6-NN # what GetRobotTypeName must answer (the model only)
+provider: CaoProv.DENSO.VRC
+machine: localhost
+option: ""
+robot_name: Arm
+# What is read before entering slave mode is fixed in the driver (SysState bit 2,
+# GetCurErrorCount), not set here: a description that names them is refused.
+joint_values: 8                  # CurJnt and slvMove carry 8 values on COBOTTA (6 joints + 2)
+max_step_rad: 0.02               # the largest change of a joint's command in one cycle
+still_window_s: 0.3              # still, the supervisor's way (inou_arm_supervisor's still_*)
+still_tolerance_rad: 0.002
+still_max_gap_s: 0.02
+resume_timeout_s: 1.0            # how long the supervisor's resume holds
+# Per joint (<joint> <param>s), in axis order:
+#   axis: 1..6, the controller axis; the i-th joint must say i (two joints swapped are refused)
+#   min_rad, max_rad: the travel the driver allows (inside the URDF's limits; the supervisor's
+#   config/cobotta.yaml holds the same).

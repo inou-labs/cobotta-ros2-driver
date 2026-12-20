@@ -1,0 +1,10 @@
+<library path="cobotta_driver">
+  <class name="cobotta_driver/CobottaSystem"
+         type="cobotta_driver::CobottaSystem"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>
+      The real DENSO COBOTTA: slvMove in b-CAP's synchronous slave mode. Never sends Motor,
+      ClearError, ManualReset, ResetStoState, MotionPreparation or ExtSpeed.
+    </description>
+  </class>
+</library>
