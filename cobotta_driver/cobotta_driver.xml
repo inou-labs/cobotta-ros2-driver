@@ -7,4 +7,12 @@
       ClearError, ManualReset, ResetStoState, MotionPreparation or ExtSpeed.
     </description>
   </class>
+  <class name="cobotta_driver/CobottaHand"
+         type="cobotta_driver::CobottaHand"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>
+      COBOTTA's hand (HandMoveA, HandMoveH, HandStop, HandCurPos, HandBusyState) on a b-CAP
+      connection of its own. Moves only while the arm component of the same robot says it is held.
+    </description>
+  </class>
 </library>

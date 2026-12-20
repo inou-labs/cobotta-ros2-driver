@@ -20,6 +20,8 @@ add_library(${PROJECT_NAME} SHARED
   src/config.cpp
   src/arm_policy.cpp
   src/cobotta_system.cpp
+  src/board.cpp
+  src/cobotta_hand.cpp
 )
 target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -57,6 +59,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_cobotta_system test/test_cobotta_system.cpp TIMEOUT 120)
   target_link_libraries(test_cobotta_system ${PROJECT_NAME} fake_cobotta)
+
+  ament_add_gtest(test_cobotta_hand test/test_cobotta_hand.cpp TIMEOUT 120)
+  target_link_libraries(test_cobotta_hand ${PROJECT_NAME} fake_cobotta)
 
   # The fake on its own, for running a whole bringup against it. Built with the tests, never
   # installed.

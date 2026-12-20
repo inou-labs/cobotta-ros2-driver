@@ -58,6 +58,56 @@ FakeCobotta::~FakeCobotta()
   ::shutdown(listen_fd_, SHUT_RDWR);
   ::close(listen_fd_);
   if (thread_.joinable()) {thread_.join();}
+  for (auto & s : sessions_) {
+    if (s.joinable()) {s.join();}
+  }
+}
+
+void FakeCobotta::advance_hand(std::int64_t t)
+{
+  if (hand_speed_mm_s_ <= 0.0) {return;}
+  const double travelled = hand_speed_mm_s_ * static_cast<double>(t - hand_started_ns_) * 1e-9;
+  const double span = hand_to_mm_ - hand_from_mm_;
+  if (travelled >= std::fabs(span)) {
+    hand_width_mm_ = hand_to_mm_;
+    hand_speed_mm_s_ = 0.0;
+  } else {
+    hand_width_mm_ = hand_from_mm_ + std::copysign(travelled, span);
+  }
+}
+
+double FakeCobotta::hand_width_mm() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  const_cast<FakeCobotta *>(this)->advance_hand(now_ns());
+  return hand_width_mm_;
+}
+
+void FakeCobotta::set_hand_width_mm(double w)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  hand_width_mm_ = hand_from_mm_ = hand_to_mm_ = w;
+  hand_speed_mm_s_ = 0.0;
+}
+
+bool FakeCobotta::hand_moving() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  const_cast<FakeCobotta *>(this)->advance_hand(now_ns());
+  return hand_speed_mm_s_ > 0.0;
+}
+
+void FakeCobotta::swallow(const std::string & command)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  swallow_command_ = command;
+}
+
+bcap::Value FakeCobotta::last_args(const std::string & command) const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = last_args_.find(command);
+  return it == last_args_.end() ? bcap::Value{} : it->second;
 }
 
 std::size_t FakeCobotta::count(const std::string & command) const
@@ -101,14 +151,21 @@ void FakeCobotta::serve()
     if (fd < 0) {continue;}
     int one = 1;
     ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    session(fd);
-    ::close(fd);
-    slave_ = false;
+    sessions_.emplace_back([this, fd] {
+        session(fd);
+        ::close(fd);
+      });
   }
 }
 
 void FakeCobotta::session(int fd)
 {
+  bool entered_slave = false;
+  struct Leave
+  {
+    FakeCobotta * self; bool * entered;
+    ~Leave() {if (*entered) {self->slave_ = false;}}
+  } leave{this, &entered_slave};
   std::string pending;
   while (running_) {
     pollfd p{fd, POLLIN, 0};
@@ -130,7 +187,7 @@ void FakeCobotta::session(int fd)
       const std::string frame = pending.substr(0, *length);
       pending.erase(0, *length);
       bool close = false;
-      const std::string reply = answer(frame, &close);
+      const std::string reply = answer(frame, &close, &entered_slave);
       if (close) {return;}
       if (swallow_replies) {continue;}
       if (reply_delay_ms > 0) {
@@ -141,7 +198,7 @@ void FakeCobotta::session(int fd)
   }
 }
 
-std::string FakeCobotta::answer(const std::string & frame, bool * close)
+std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * entered_slave)
 {
   bcap::Reply request;
   try {
@@ -175,6 +232,59 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close)
         {
           std::lock_guard<std::mutex> lock(mutex_);
           commands_.push_back(c);
+          last_args_[c] = request.values.size() >= 3 ? request.values[2] : bcap::Value{};
+          if (!swallow_command_.empty() && c == swallow_command_) {return "";}
+        }
+        if (c.rfind("Hand", 0) == 0) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          const std::int64_t t = now_ns();
+          advance_hand(t);
+          const bcap::Value args = request.values.size() >= 3 ? request.values[2] : bcap::Value{};
+          if (c == "HandCurPos") {return ok({bcap::r8(hand_width_mm_)});}
+          if (c == "HandBusyState") {
+            // Ends early, like the real hand: false shortly before the fingers stop.
+            bool busy = hand_speed_mm_s_ > 0.0;
+            if (busy && hand_busy_ends_early_ms > 0) {
+              const double left_s = std::fabs(hand_to_mm_ - hand_width_mm_) / hand_speed_mm_s_;
+              busy = left_s * 1000.0 > hand_busy_ends_early_ms;
+            }
+            return ok({bcap::boolean(busy)});
+          }
+          if (c == "HandStop") {
+            hand_to_mm_ = hand_from_mm_ = hand_width_mm_;
+            hand_speed_mm_s_ = 0.0;
+            return ok();
+          }
+          auto start = [&](double to_mm, double speed) {
+              const double object = hand_object_mm;
+              // Closing onto something: stops at it.
+              if (object >= 0.0 && to_mm < object && hand_width_mm_ >= object) {to_mm = object;}
+              hand_from_mm_ = hand_width_mm_;
+              hand_to_mm_ = to_mm;
+              hand_speed_mm_s_ = speed;
+              hand_started_ns_ = t;
+            };
+          if (args.vt != bcap::kVariant || !args.array || args.variants.size() != 3) {return fail();}
+          const auto & a = args.variants;
+          if (c == "HandMoveA") {
+            if (refuse_hand || a[0].vt != bcap::kR8 || a[1].vt != bcap::kI4 ||
+              a[2].vt != bcap::kBstr || a[1].numbers[0] < 1 || a[1].numbers[0] > 100)
+            {
+              return fail();
+            }
+            start(a[0].numbers[0], hand_full_speed_mm_s * a[1].numbers[0] / 100.0);
+            return ok();
+          }
+          if (c == "HandMoveH") {
+            if (refuse_hand || a[0].vt != bcap::kI4 || a[1].vt != bcap::kBool ||
+              a[2].vt != bcap::kBstr || a[0].numbers[0] < 1)
+            {
+              return fail();
+            }
+            start(a[1].numbers[0] != 0.0 ? 0.0 : 29.91, hand_grip_speed_mm_s);
+            return ok();
+          }
+          return fail();
         }
         if (c == "SysState") {
           std::lock_guard<std::mutex> lock(mutex_);
@@ -223,6 +333,7 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close)
           }
           if (!motors_on || errors > 0) {return fail();}
           slave_ = true;
+          *entered_slave = true;
           next_tick_ns_ = now_ns();
           return ok();
         }

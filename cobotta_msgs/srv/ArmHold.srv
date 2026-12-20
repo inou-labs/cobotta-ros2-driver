@@ -1,0 +1,4 @@
+# 腕をスレーブモードから出して保持する（cobotta_driver の arm/hold_request を一つ進める）。
+---
+bool held                     # 時間内に arm/held が 1 になった
+string message

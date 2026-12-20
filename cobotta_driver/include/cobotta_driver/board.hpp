@@ -1,0 +1,45 @@
+// What the arm (CobottaSystem) and the hand (CobottaHand) of one COBOTTA tell each other, inside
+// one ros2_control node (design §5 "確かめるまでの排他"). Keyed by the controller's address:
+// components that name the same robot_ip and port share one board.
+//
+// - The hand moves only while the arm says it is held (out of slave mode).
+// - The arm enters slave mode only while the hand says it is settled (no hand request running,
+//   and the hand known to be still).
+// - A hand that lost an answer faults the arm too: the whole driver stops (design §5).
+//
+// The two checks are crossed: each side first says what it is about to do, then looks at the
+// other (seq_cst atomics), so the hand cannot start while the arm starts entering.
+#ifndef COBOTTA_DRIVER__BOARD_HPP_
+#define COBOTTA_DRIVER__BOARD_HPP_
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+
+namespace cobotta_driver
+{
+
+class Board
+{
+public:
+  std::atomic<bool> arm_present{false};
+  std::atomic<bool> arm_held{false};
+  std::atomic<bool> hand_unsettled{false};
+
+  void fault_hand(const std::string & why);
+  bool hand_faulted() const {return hand_faulted_;}
+  std::string hand_fault() const;
+
+private:
+  std::atomic<bool> hand_faulted_{false};
+  mutable std::mutex mutex_;
+  std::string hand_fault_;
+};
+
+std::shared_ptr<Board> board_for(const std::string & robot_ip, std::uint16_t port);
+
+}  // namespace cobotta_driver
+
+#endif  // COBOTTA_DRIVER__BOARD_HPP_

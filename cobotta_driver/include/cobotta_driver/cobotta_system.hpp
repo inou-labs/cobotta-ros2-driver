@@ -15,12 +15,14 @@
 #define COBOTTA_DRIVER__COBOTTA_SYSTEM_HPP_
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "cobotta_driver/arm_policy.hpp"
 #include "cobotta_driver/bcap_link.hpp"
+#include "cobotta_driver/board.hpp"
 #include "cobotta_driver/config.hpp"
 #include "hardware_interface/system_interface.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -101,6 +103,11 @@ private:
   double resume_request_seen_ = 0.0;
 
   Mode mode_ = Mode::kHeld;
+  // Shared with this COBOTTA's hand component, if there is one (board.hpp).
+  std::shared_ptr<Board> board_;
+  // Says the arm is about to leave held, then looks at the hand: false when the hand is not
+  // settled (and the arm stays held).
+  bool hand_lets_enter();
   Ask in_flight_ = Ask::kNone;
   bool sent_for_mode_ = false;
   bool hold_wanted_ = false;

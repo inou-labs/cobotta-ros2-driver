@@ -54,6 +54,38 @@ struct DriverConfig
 std::optional<DriverConfig> parse_config(
   const hardware_interface::HardwareInfo & info, std::string * why);
 
+// The hand (CobottaHand): its own b-CAP connection to the same controller (design §5). Widths
+// are HandCurPos's (the gap between the fingers), speeds the width's change.
+struct HandConfig
+{
+  std::string robot_ip;
+  std::uint16_t port = 5007;
+  int connect_timeout_ms = 2000;
+  int call_timeout_ms = 100;      // reads (HandCurPos, HandBusyState)
+  int command_timeout_ms = 200;   // HandMoveA, HandMoveH, HandStop (2026-11-02: 121-131 ms)
+  std::string robot_type_name;
+  std::string provider = "CaoProv.DENSO.VRC";
+  std::string machine = "localhost";
+  std::string option;
+  std::string robot_name = "Arm";
+
+  double min_width_mm = 0.0;      // fully closed; also the width a grip that met nothing ends at
+  double max_width_mm = 0.0;
+  double max_speed_mm_s = 0.0;    // the fastest a move may be asked for
+  double speed_at_full_mm_s = 0.0;  // the speed at HandMoveA's 100 % (the % denominator)
+  double max_force_n = 0.0;
+  // The grip speed set on the pendant (no command sets or reads it). Unset: grips are refused.
+  double grip_speed_on_pendant_mm_s = 0.0;
+  double width_tolerance_mm = 0.0;  // "at the width asked for", and "closed to the end"
+  double still_width_mm = 0.05;   // two reads this close, both not busy: still
+  int settle_ms = 900;            // a command is not judged finished before this
+  int poll_ms = 50;               // the gap between the reads that judge stillness
+  int motion_timeout_ms = 15000;  // a move or grip not still by then: not known where it is
+};
+
+std::optional<HandConfig> parse_hand_config(
+  const hardware_interface::HardwareInfo & info, std::string * why);
+
 }  // namespace cobotta_driver
 
 #endif  // COBOTTA_DRIVER__CONFIG_HPP_

@@ -1,0 +1,5 @@
+# HandMoveA：指の間をこの幅へ、この速さで。腕が保持されていて、ハンドが READY のときだけ。
+float64 width_mm
+float64 speed_mm_s
+---
+cobotta_msgs/HandResult result

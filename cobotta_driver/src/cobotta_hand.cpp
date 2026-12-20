@@ -1,0 +1,596 @@
+#include "cobotta_driver/cobotta_hand.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "pluginlib/class_list_macros.hpp"
+
+namespace cobotta_driver
+{
+
+using hardware_interface::CallbackReturn;
+using hardware_interface::return_type;
+
+namespace
+{
+constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
+constexpr const char * kGpio = "hand";
+constexpr int kMove = 1;
+constexpr int kGrip = 2;
+// HandMoveA's and HandMoveH's third argument: return as soon as the motion starts. Without it they
+// answer only when the fingers stop, far past any call timeout (2026-11-02, manual ID 7172, 7174).
+// Where the fingers ended is judged here, from HandBusyState and HandCurPos.
+constexpr const char * kReturnAtOnce = "Next";
+constexpr double kLargestSeq = 9007199254740991.0;
+
+bool new_seq(double value, double last)
+{
+  return std::isfinite(value) && value == std::floor(value) && value > last &&
+         value <= kLargestSeq;
+}
+
+std::optional<double> one_number(const bcap::Reply & reply)
+{
+  if (reply.values.size() != 1 || reply.values[0].array) {return std::nullopt;}
+  auto n = bcap::numbers_of(reply.values[0]);
+  if (!n || n->size() != 1 || !std::isfinite((*n)[0])) {return std::nullopt;}
+  return (*n)[0];
+}
+}  // namespace
+
+int hand_speed_percent(double speed_mm_s, double speed_at_full_mm_s)
+{
+  if (!std::isfinite(speed_mm_s) || !(speed_at_full_mm_s > 0.0)) {return 0;}
+  const double percent = std::min(100.0, speed_mm_s / speed_at_full_mm_s * 100.0);
+  return percent >= 1.0 ? static_cast<int>(std::floor(percent)) : 0;
+}
+
+CobottaHand::~CobottaHand()
+{
+  end_worker();
+  link_.close();
+}
+
+CallbackReturn CobottaHand::on_init(const hardware_interface::HardwareInfo & info)
+{
+  if (hardware_interface::SystemInterface::on_init(info) != CallbackReturn::SUCCESS) {
+    return CallbackReturn::ERROR;
+  }
+  logger_ = rclcpp::get_logger("CobottaHand." + info.name);
+  std::string why;
+  auto parsed = parse_hand_config(info, &why);
+  if (!parsed) {
+    RCLCPP_FATAL(logger_, "Refusing to load: %s", why.c_str());
+    return CallbackReturn::ERROR;
+  }
+  config_ = *parsed;
+  bool gpio = false;
+  for (const auto & g : info.gpios) {gpio = gpio || g.name == kGpio;}
+  if (!gpio || !info.joints.empty()) {
+    RCLCPP_FATAL(logger_, "Refusing to load: the description needs <gpio name=\"hand\"> and no "
+      "joints");
+    return CallbackReturn::ERROR;
+  }
+  width_state_ = kNan;
+  result_width_state_ = kNan;
+  return CallbackReturn::SUCCESS;
+}
+
+std::vector<hardware_interface::StateInterface> CobottaHand::export_state_interfaces()
+{
+  std::vector<hardware_interface::StateInterface> out;
+  out.emplace_back(kGpio, "request_done", &done_state_);
+  out.emplace_back(kGpio, "request_result", &result_state_);
+  out.emplace_back(kGpio, "request_width_mm", &result_width_state_);
+  out.emplace_back(kGpio, "stop_done", &stop_done_state_);
+  out.emplace_back(kGpio, "stop_result", &stop_result_state_);
+  out.emplace_back(kGpio, "width_mm", &width_state_);
+  out.emplace_back(kGpio, "moving", &moving_state_);
+  out.emplace_back(kGpio, "status", &status_state_);
+  out.emplace_back(kGpio, "faulted", &faulted_state_);
+  return out;
+}
+
+std::vector<hardware_interface::CommandInterface> CobottaHand::export_command_interfaces()
+{
+  std::vector<hardware_interface::CommandInterface> out;
+  out.emplace_back(kGpio, "request_seq", &seq_command_);
+  out.emplace_back(kGpio, "request_kind", &kind_command_);
+  out.emplace_back(kGpio, "request_width_mm", &width_command_);
+  out.emplace_back(kGpio, "request_speed_mm_s", &speed_command_);
+  out.emplace_back(kGpio, "request_force_n", &force_command_);
+  out.emplace_back(kGpio, "stop_seq", &stop_command_);
+  return out;
+}
+
+CallbackReturn CobottaHand::on_configure(const rclcpp_lifecycle::State &)
+{
+  if (faulted_) {
+    RCLCPP_ERROR(logger_, "This hand faulted (%s): start the driver again", fault_.c_str());
+    return CallbackReturn::FAILURE;
+  }
+  std::string why;
+  if (!link_.connect(config_.robot_ip, config_.port, config_.connect_timeout_ms, &why)) {
+    RCLCPP_ERROR(logger_, "b-CAP %s:%u: %s", config_.robot_ip.c_str(), config_.port, why.c_str());
+    return CallbackReturn::FAILURE;
+  }
+  bcap::Reply r;
+  auto call = [&](std::int32_t func, const std::vector<bcap::Value> & args) {
+      if (!link_.call(func, args, config_.call_timeout_ms, &r, &why)) {return false;}
+      if (bcap::failed(r.hresult)) {
+        why = "the controller answered " + bcap::hresult_text(r.hresult);
+        return false;
+      }
+      return true;
+    };
+  auto fail = [&](const std::string & what) {
+      if (!link_.is_open()) {
+        // An answer lost after something was sent: latched, like everywhere else.
+        lose("configuring: " + what);
+        return CallbackReturn::ERROR;
+      }
+      RCLCPP_ERROR(logger_, "%s", what.c_str());
+      link_.close();
+      return CallbackReturn::FAILURE;
+    };
+  auto handle = [&]() -> std::optional<std::uint32_t> {
+      if (r.values.size() != 1 || r.values[0].array ||
+        (r.values[0].vt != bcap::kI4 && r.values[0].vt != bcap::kUi4))
+      {
+        return std::nullopt;
+      }
+      auto n = one_number(r);
+      if (!n || *n < 0 || *n > 4294967295.0 || *n != std::floor(*n)) {return std::nullopt;}
+      return static_cast<std::uint32_t>(*n);
+    };
+  if (!call(bcap::kServiceStart, {bcap::bstr("")})) {return fail("Service_Start: " + why);}
+  if (!call(bcap::kControllerConnect, {bcap::bstr(""), bcap::bstr(config_.provider),
+      bcap::bstr(config_.machine), bcap::bstr(config_.option)}))
+  {
+    return fail("Controller_Connect: " + why);
+  }
+  auto controller = handle();
+  if (!controller) {return fail("Controller_Connect returned no handle");}
+  controller_handle_ = *controller;
+  // What it says it is, the same way the arm asks (the model only; design §4).
+  if (!call(bcap::kControllerGetRobot, {bcap::ui4(controller_handle_),
+      bcap::bstr(config_.robot_name), bcap::bstr("")}))
+  {
+    return fail("Controller_GetRobot: " + why);
+  }
+  auto robot = handle();
+  if (!robot) {return fail("Controller_GetRobot returned no handle");}
+  if (!call(bcap::kRobotExecute, {bcap::ui4(*robot), bcap::bstr("GetRobotTypeName"),
+      bcap::empty()}))
+  {
+    return fail("GetRobotTypeName: " + why);
+  }
+  if (r.values.size() != 1 || r.values[0].vt != bcap::kBstr || r.values[0].array ||
+    r.values[0].strings.size() != 1 || r.values[0].strings[0] != config_.robot_type_name)
+  {
+    return fail("The controller is not \"" + config_.robot_type_name + "\". Not driving its hand.");
+  }
+  if (!call(bcap::kRobotRelease, {bcap::ui4(*robot)})) {return fail("Robot_Release: " + why);}
+  board_ = board_for(config_.robot_ip, config_.port);
+  RCLCPP_INFO(logger_, "Hand connected: %s", config_.robot_type_name.c_str());
+  return CallbackReturn::SUCCESS;
+}
+
+CallbackReturn CobottaHand::on_activate(const rclcpp_lifecycle::State &)
+{
+  if (faulted_ || !link_.is_open() || !board_) {
+    RCLCPP_ERROR(logger_, "Not activating the hand: %s", faulted_ ? fault_.c_str() :
+      "not connected");
+    return CallbackReturn::FAILURE;
+  }
+  last_seq_seen_ = std::max(seq_command_, done_state_);
+  last_stop_seen_ = std::max(stop_command_, stop_done_state_);
+  if (!std::isfinite(last_seq_seen_)) {last_seq_seen_ = 0.0;}
+  if (!std::isfinite(last_stop_seen_)) {last_stop_seen_ = 0.0;}
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Not known until two reads say the fingers are still (design §5).
+    status_ = status_ == HandStatus::kBlocked ? HandStatus::kBlocked : HandStatus::kUnknown;
+    pending_.reset();
+    stop_pending_.reset();
+    running_ = true;
+    settle_board();
+  }
+  worker_ = std::thread([this] {worker_loop();});
+  return CallbackReturn::SUCCESS;
+}
+
+void CobottaHand::end_worker()
+{
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    running_ = false;
+  }
+  wake_.notify_all();
+  if (worker_.joinable()) {worker_.join();}
+}
+
+CallbackReturn CobottaHand::on_deactivate(const rclcpp_lifecycle::State &)
+{
+  end_worker();
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (status_ == HandStatus::kReady) {status_ = HandStatus::kUnknown;}
+  if (board_) {board_->hand_unsettled = true;}
+  return faulted_ ? CallbackReturn::ERROR : CallbackReturn::SUCCESS;
+}
+
+CallbackReturn CobottaHand::on_cleanup(const rclcpp_lifecycle::State &)
+{
+  end_worker();
+  if (!faulted_ && link_.is_open()) {
+    bcap::Reply r;
+    std::string why;
+    if (!link_.call(bcap::kControllerDisconnect, {bcap::ui4(controller_handle_)},
+      config_.call_timeout_ms, &r, &why) ||
+      !link_.call(bcap::kServiceStop, {}, config_.call_timeout_ms, &r, &why))
+    {
+      lose("cleaning up: " + why);
+    }
+  }
+  link_.close();
+  return faulted_ ? CallbackReturn::ERROR : CallbackReturn::SUCCESS;
+}
+
+CallbackReturn CobottaHand::on_shutdown(const rclcpp_lifecycle::State & s)
+{
+  const auto deactivated = on_deactivate(s);
+  const auto cleaned = on_cleanup(s);
+  return deactivated == CallbackReturn::SUCCESS ? cleaned : deactivated;
+}
+
+CallbackReturn CobottaHand::on_error(const rclcpp_lifecycle::State &)
+{
+  end_worker();
+  link_.close();
+  return CallbackReturn::SUCCESS;
+}
+
+void CobottaHand::lose(const std::string & why)
+{
+  RCLCPP_ERROR(logger_, "FAULT: %s: whether a hand command is still queued in the controller is "
+    "unknown. A person looks, power-cycles the controller and starts the driver again.",
+    why.c_str());
+  link_.close();
+  std::lock_guard<std::mutex> lock(mutex_);
+  faulted_ = true;
+  if (fault_.empty()) {fault_ = why;}
+  status_ = HandStatus::kUnknown;
+  width_mm_ = kNan;
+  if (board_) {board_->fault_hand(why);}
+  settle_board();
+}
+
+void CobottaHand::settle_board()
+{
+  if (!board_) {return;}
+  board_->hand_unsettled = faulted_ || request_running_ || status_ != HandStatus::kReady;
+}
+
+hardware_interface::return_type CobottaHand::read(const rclcpp::Time &, const rclcpp::Duration &)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  done_state_ = done_seq_;
+  result_state_ = static_cast<double>(done_.result);
+  result_width_state_ = done_.width_mm;
+  stop_done_state_ = stop_done_seq_;
+  stop_result_state_ = static_cast<double>(stop_done_.result);
+  width_state_ = width_mm_;
+  moving_state_ = moving_ ? 1.0 : 0.0;
+  status_state_ = static_cast<double>(status_);
+  faulted_state_ = faulted_ ? 1.0 : 0.0;
+  return faulted_ ? return_type::ERROR : return_type::OK;
+}
+
+hardware_interface::return_type CobottaHand::write(const rclcpp::Time &, const rclcpp::Duration &)
+{
+  bool wake = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (new_seq(stop_command_, last_stop_seen_)) {
+      last_stop_seen_ = stop_command_;
+      stop_pending_ = stop_command_;
+      wake = true;
+    }
+    if (new_seq(seq_command_, last_seq_seen_)) {
+      last_seq_seen_ = seq_command_;
+      Request r{seq_command_, static_cast<int>(std::isfinite(kind_command_) ? kind_command_ : 0),
+        width_command_, speed_command_, force_command_};
+      if (request_running_ || pending_) {
+        // One at a time: this one is answered BUSY and never started.
+        done_seq_ = r.seq;
+        done_ = Outcome{HandResult::kBusy, kNan};
+      } else {
+        pending_ = r;
+        wake = true;
+      }
+    }
+    if (faulted_) {return return_type::ERROR;}
+  }
+  if (wake) {wake_.notify_all();}
+  return return_type::OK;
+}
+
+bool CobottaHand::take_stop()
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return stop_pending_.has_value();
+}
+
+bool CobottaHand::still(const Reading & a, const Reading & b) const
+{
+  return !a.moving && !b.moving && std::fabs(a.width_mm - b.width_mm) <= config_.still_width_mm;
+}
+
+void CobottaHand::publish(const Reading & r)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  width_mm_ = r.width_mm;
+  moving_ = r.moving;
+}
+
+std::optional<CobottaHand::Reading> CobottaHand::read_hand()
+{
+  if (!link_.is_open()) {return std::nullopt;}
+  bcap::Reply r;
+  std::string why;
+  auto ask = [&](const char * name) -> bool {
+      if (!link_.call(bcap::kControllerExecute,
+        {bcap::ui4(controller_handle_), bcap::bstr(name), bcap::empty()},
+        config_.call_timeout_ms, &r, &why))
+      {
+        lose(std::string(name) + ": " + why);
+        return false;
+      }
+      if (bcap::failed(r.hresult)) {
+        // The hand cannot be read: where it is, and whether it moves, are not known.
+        lose(std::string(name) + " was refused: " + bcap::hresult_text(r.hresult));
+        return false;
+      }
+      return true;
+    };
+  Reading out;
+  if (!ask("HandCurPos")) {return std::nullopt;}
+  auto width = one_number(r);
+  if (!width || r.values[0].vt == bcap::kBool) {
+    lose("HandCurPos did not answer one width");
+    return std::nullopt;
+  }
+  out.width_mm = *width;
+  if (!ask("HandBusyState")) {return std::nullopt;}
+  auto busy = one_number(r);
+  if (!busy) {
+    lose("HandBusyState did not answer one yes or no");
+    return std::nullopt;
+  }
+  out.moving = *busy != 0.0;
+  out.at = Clock::now();
+  publish(out);
+  return out;
+}
+
+bool CobottaHand::command(const std::string & name, const bcap::Value & args, HandResult * failure)
+{
+  bcap::Reply r;
+  std::string why;
+  if (!link_.is_open()) {
+    *failure = HandResult::kNoAnswer;
+    return false;
+  }
+  if (!link_.call(bcap::kControllerExecute,
+    {bcap::ui4(controller_handle_), bcap::bstr(name), args}, config_.command_timeout_ms, &r, &why))
+  {
+    lose(name + ": " + why);
+    *failure = HandResult::kNoAnswer;
+    return false;
+  }
+  if (bcap::failed(r.hresult)) {
+    RCLCPP_WARN(logger_, "%s was refused: %s", name.c_str(), bcap::hresult_text(r.hresult).c_str());
+    *failure = HandResult::kRefused;
+    return false;
+  }
+  return true;
+}
+
+std::optional<CobottaHand::Reading> CobottaHand::wait_still(
+  Clock::time_point not_before, bool * stopped, bool * timed_out)
+{
+  const auto deadline = Clock::now() + std::chrono::milliseconds(config_.motion_timeout_ms);
+  std::optional<Reading> previous;
+  while (true) {
+    std::optional<double> stop_seq;
+    {
+      std::unique_lock<std::mutex> lock(mutex_);
+      wake_.wait_for(lock, std::chrono::milliseconds(config_.poll_ms),
+        [&] {return !running_ || stop_pending_.has_value();});
+      if (!running_) {
+        lock.unlock();
+        // Deactivated mid-motion: the fingers are told to stop, and nothing more.
+        HandResult ignored;
+        if (link_.is_open() && !faulted_) {command("HandStop", bcap::empty(), &ignored);}
+        return std::nullopt;
+      }
+      if (stop_pending_) {
+        stop_seq = stop_pending_;
+        stop_pending_.reset();
+      }
+    }
+    if (stop_seq) {
+      HandResult failure = HandResult::kNone;
+      const bool sent = command("HandStop", bcap::empty(), &failure);
+      *stopped = *stopped || sent;
+      not_before = Clock::now();
+      previous.reset();
+      std::lock_guard<std::mutex> lock(mutex_);
+      stop_done_seq_ = *stop_seq;
+      // The stop's own answer: sent (DONE once the hand is still is said by the move's result,
+      // STOPPED) or why not.
+      stop_done_ = Outcome{sent ? HandResult::kDone : failure, kNan};
+      if (!sent && failure == HandResult::kNoAnswer) {return std::nullopt;}
+    }
+    auto r = read_hand();
+    if (!r) {return std::nullopt;}
+    const auto now = Clock::now();
+    if (now >= not_before && previous && still(*previous, *r)) {return r;}
+    previous = r;
+    if (now > deadline) {
+      *timed_out = true;
+      return std::nullopt;
+    }
+  }
+}
+
+CobottaHand::Outcome CobottaHand::stop_now()
+{
+  HandResult failure = HandResult::kNone;
+  if (!command("HandStop", bcap::empty(), &failure)) {return Outcome{failure, kNan};}
+  bool stopped = false, timed_out = false;
+  auto r = wait_still(Clock::now(), &stopped, &timed_out);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!r) {
+    if (faulted_) {return Outcome{HandResult::kNoAnswer, kNan};}
+    if (timed_out) {status_ = HandStatus::kBlocked;}
+    settle_board();
+    return Outcome{timed_out ? HandResult::kTimedOut : HandResult::kCancelled, kNan};
+  }
+  if (status_ == HandStatus::kUnknown) {status_ = HandStatus::kReady;}
+  settle_board();
+  return Outcome{HandResult::kDone, r->width_mm};
+}
+
+CobottaHand::Outcome CobottaHand::run(const Request & request)
+{
+  const auto invalid = Outcome{HandResult::kInvalid, kNan};
+  bcap::Value args;
+  std::string name;
+  if (request.kind == kMove) {
+    if (!std::isfinite(request.width_mm) || request.width_mm < config_.min_width_mm ||
+      request.width_mm > config_.max_width_mm || !std::isfinite(request.speed_mm_s) ||
+      !(request.speed_mm_s > 0.0) || request.speed_mm_s > config_.max_speed_mm_s)
+    {
+      return invalid;
+    }
+    const int percent = hand_speed_percent(request.speed_mm_s, config_.speed_at_full_mm_s);
+    if (percent < 1) {return invalid;}  // never sent as 0
+    name = "HandMoveA";
+    args = bcap::variant_array({bcap::r8(request.width_mm), bcap::i4(percent),
+        bcap::bstr(kReturnAtOnce)});
+  } else if (request.kind == kGrip) {
+    // The grip speed is the pendant's (no command sets or reads it): written in the settings, and
+    // above the ceiling or unwritten, no grip (design §5).
+    if (!(config_.grip_speed_on_pendant_mm_s > 0.0) ||
+      config_.grip_speed_on_pendant_mm_s > config_.max_speed_mm_s)
+    {
+      return Outcome{HandResult::kGripNotAllowed, kNan};
+    }
+    if (!std::isfinite(request.force_n) || !(request.force_n > 0.0) ||
+      request.force_n > config_.max_force_n)
+    {
+      return invalid;
+    }
+    // Whole newtons, truncated (HandMoveH takes an integer): never harder than asked.
+    const double newtons = std::floor(request.force_n);
+    if (newtons < 1.0) {return invalid;}
+    name = "HandMoveH";
+    args = bcap::variant_array({bcap::i4(static_cast<std::int32_t>(newtons)),
+        bcap::boolean(true),  // closing (manual ID 7174)
+        bcap::bstr(kReturnAtOnce)});
+  } else {
+    return invalid;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (status_ != HandStatus::kReady) {return Outcome{HandResult::kNotReady, kNan};}
+  }
+  // Said first, then the arm looked at (the arm does the same the other way round): the hand does
+  // not start while the arm enters slave mode.
+  board_->hand_unsettled = true;
+  if (!board_->arm_present || !board_->arm_held) {
+    return Outcome{HandResult::kArmNotHeld, kNan};
+  }
+  HandResult failure = HandResult::kNone;
+  if (!command(name, args, &failure)) {return Outcome{failure, kNan};}
+  bool stopped = false, timed_out = false;
+  auto r = wait_still(Clock::now() + std::chrono::milliseconds(config_.settle_ms), &stopped,
+      &timed_out);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!r) {
+    if (faulted_) {return Outcome{HandResult::kNoAnswer, kNan};}
+    if (timed_out) {
+      status_ = HandStatus::kBlocked;
+      return Outcome{HandResult::kTimedOut, kNan};
+    }
+    status_ = HandStatus::kUnknown;
+    return Outcome{HandResult::kCancelled, kNan};
+  }
+  if (stopped) {return Outcome{HandResult::kStopped, r->width_mm};}
+  if (request.kind == kMove) {
+    if (std::fabs(r->width_mm - request.width_mm) <= config_.width_tolerance_mm) {
+      return Outcome{HandResult::kDone, r->width_mm};
+    }
+    // Came to rest short of the width: something is in the way. Not moved again, and the arm not
+    // entered, until a person has looked (design §5).
+    status_ = HandStatus::kBlocked;
+    RCLCPP_ERROR(logger_, "The hand stopped at %.2f mm, asked %.2f mm: blocked", r->width_mm,
+      request.width_mm);
+    return Outcome{HandResult::kBlocked, r->width_mm};
+  }
+  return Outcome{r->width_mm <= config_.min_width_mm + config_.width_tolerance_mm ?
+    HandResult::kEmpty : HandResult::kGripped, r->width_mm};
+}
+
+void CobottaHand::worker_loop()
+{
+  std::optional<Reading> previous_idle;
+  std::unique_lock<std::mutex> lock(mutex_);
+  while (running_) {
+    wake_.wait_for(lock, std::chrono::milliseconds(config_.poll_ms),
+      [&] {return !running_ || pending_.has_value() || stop_pending_.has_value();});
+    if (!running_) {break;}
+    if (faulted_) {continue;}
+    if (stop_pending_) {
+      const double seq = *stop_pending_;
+      stop_pending_.reset();
+      lock.unlock();
+      const Outcome o = stop_now();
+      lock.lock();
+      stop_done_seq_ = seq;
+      stop_done_ = o;
+      previous_idle.reset();
+      continue;
+    }
+    if (pending_) {
+      const Request request = *pending_;
+      pending_.reset();
+      request_running_ = true;
+      settle_board();
+      lock.unlock();
+      const Outcome o = run(request);
+      lock.lock();
+      request_running_ = false;
+      done_seq_ = request.seq;
+      done_ = o;
+      settle_board();
+      previous_idle.reset();
+      continue;
+    }
+    // Idle: read, and once two reads say still, the hand is known (design §5).
+    lock.unlock();
+    auto r = read_hand();
+    lock.lock();
+    if (!r) {continue;}
+    if (status_ == HandStatus::kUnknown && previous_idle && still(*previous_idle, *r)) {
+      status_ = HandStatus::kReady;
+      settle_board();
+    }
+    previous_idle = r;
+  }
+}
+
+}  // namespace cobotta_driver
+
+PLUGINLIB_EXPORT_CLASS(cobotta_driver::CobottaHand, hardware_interface::SystemInterface)
