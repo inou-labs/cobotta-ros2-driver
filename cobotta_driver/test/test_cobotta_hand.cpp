@@ -230,6 +230,17 @@ TEST_F(CobottaHandTest, DoesNotSayReadyOnStaleReads)
   EXPECT_TRUE(said_unknown);
 }
 
+TEST_F(CobottaHandTest, MovesRightAfterAStopOnAStillHand)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  set("stop_seq", 1.0);
+  ASSERT_TRUE(cycle_until([&] {return get("stop_done") == 1.0;}));
+  ASSERT_EQ(get("stop_result"), code(HandResult::kDone));
+  EXPECT_EQ(request(kMove, 25.0, 20.0), code(HandResult::kDone));
+}
+
 TEST_F(CobottaHandTest, DoesNotStartOnAStaleRead)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

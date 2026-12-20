@@ -226,6 +226,7 @@ CallbackReturn CobottaHand::on_activate(const rclcpp_lifecycle::State &)
 void CobottaHand::end_worker()
 {
   {
+    std::lock_guard<std::mutex> sending(send_mutex_);  // not in the middle of sending a move
     std::lock_guard<std::mutex> lock(mutex_);
     running_ = false;
   }
@@ -603,8 +604,11 @@ void CobottaHand::stop_now(double seq)
   std::lock_guard<std::mutex> lock(mutex_);
   if (!r) {
     if (timed_out) {status_ = HandStatus::kBlocked;}
-  } else if (status_ == HandStatus::kUnknown) {
-    status_ = HandStatus::kReady;
+  } else {
+    if (status_ == HandStatus::kUnknown) {status_ = HandStatus::kReady;}
+    // The read that said it stopped is a current read too.
+    board_->hand_fresh_until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      (r->at + max_read_gap()).time_since_epoch()).count();
   }
   settle_board();
 }
@@ -668,7 +672,17 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
     return Outcome{HandResult::kArmNotHeld, kNan};
   }
   HandResult failure = HandResult::kNone;
-  if (!command(name, args, &failure)) {return Outcome{failure, kNan};}
+  {
+    // Sending is one step with the last look: a deactivation (end_worker) or a stop taken before
+    // it means the move is never sent; one after it finds the fingers moving and stops them.
+    std::lock_guard<std::mutex> sending(send_mutex_);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!running_ || stop_pending_) {return Outcome{HandResult::kCancelled, kNan};}
+    }
+    sent_ = true;
+    if (!command(name, args, &failure)) {return Outcome{failure, kNan};}
+  }
   bool stopped = false, timed_out = false;
   auto r = wait_still(Clock::now() + std::chrono::milliseconds(config_.settle_ms), &stopped,
       &timed_out);
@@ -745,6 +759,7 @@ void CobottaHand::worker_loop()
       request_running_ = true;
       settle_board();
       lock.unlock();
+      sent_ = false;
       const Outcome o = run(request);
       lock.lock();
       request_running_ = false;
@@ -754,7 +769,8 @@ void CobottaHand::worker_loop()
         done_ = o;
       }
       settle_board();
-      idle_since.reset();
+      // A request never sent leaves the still run as it was (nothing of ours moved).
+      if (sent_) {idle_since.reset();}
       continue;
     }
     // Idle: read, and once two reads say still, the hand is known (design §5).

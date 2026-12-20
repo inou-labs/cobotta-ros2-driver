@@ -205,7 +205,19 @@ CallbackReturn CobottaController::on_activate(const rclcpp_lifecycle::State &)
   next_resume_ = usable(command_interfaces_[kResumeRequest].get_value()) + 1.0;
   // Slots whose answer is still to be sent are left to the responder.
   for (Slot * slot : {&hand_slot_, &stop_slot_, &hold_slot_, &resume_slot_}) {
-    if (!slot->header) {*slot = Slot{};}
+    const bool kept = (slot == &stop_slot_ || slot == &hold_slot_) && slot->taken &&
+      !slot->written;
+    if (!slot->header && !kept) {*slot = Slot{};}
+  }
+  // A kept stop or hold (taken while active, not written before the deactivation) goes out with
+  // a number new to the hardware.
+  if (stop_slot_.taken && !stop_slot_.written) {
+    stop_slot_.seq = next_stop_;
+    next_stop_ += 1.0;
+  }
+  if (hold_slot_.taken && !hold_slot_.written) {
+    hold_slot_.seq = next_hold_;
+    next_hold_ += 1.0;
   }
   // A hand request or stop written before and not answered by the hardware is still running
   // there: tracked as abandoned, so no new move or grip goes out until it ends.
@@ -233,11 +245,16 @@ CallbackReturn CobottaController::on_deactivate(const rclcpp_lifecycle::State &)
   {
     std::lock_guard<std::mutex> lock(mutex_);
     for (Slot * s : {&hand_slot_, &stop_slot_, &hold_slot_, &resume_slot_}) {
-      if (s->taken && !s->answered) {
-        s->answered = true;
-        s->result.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
-        s->result.width_mm = kNan;
+      if (!s->taken || s->answered) {continue;}
+      if ((s == &stop_slot_ || s == &hold_slot_) && !s->written) {
+        // Still wanted: the caller is answered now (deadline passed), the request is kept and
+        // written once active again (respond_loop keeps it).
+        s->deadline = std::chrono::steady_clock::now();
+        continue;
       }
+      s->answered = true;
+      s->result.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
+      s->result.width_mm = kNan;
     }
   }
   answered_.notify_all();

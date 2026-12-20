@@ -179,6 +179,8 @@ private:
   bool moving_ = false;
   double readings_ = 0.0;  // counts the reads: a new number is a new measurement
   Clock::time_point last_read_at_{};  // the newest read of any kind (none: the epoch)
+  std::mutex send_mutex_;  // held while a move or grip is sent (and by end_worker)
+  bool sent_ = false;  // worker thread only: the request being run was sent
   HandStatus status_ = HandStatus::kUnknown;
   bool faulted_ = false;
   std::string fault_;
