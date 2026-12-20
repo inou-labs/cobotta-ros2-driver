@@ -60,6 +60,13 @@ bool StopInference::feed(
       moving = moving || largest_difference(*basis, earlier) > moving_rad;
     }
   }
+  // JTC was commanding motion: any change of the command in the recent cycles, however slow
+  // (a move below moving_rad over the window would not show in the readings).
+  for (const auto & earlier : recent_commands_) {
+    moving = moving || largest_difference(command, earlier) > 1e-9;
+  }
+  recent_commands_.push_back(command);
+  if (recent_commands_.size() > kMovingCycles) {recent_commands_.pop_front();}
   if (reading) {
     recent_.push_back(*reading);
     if (recent_.size() > kMovingCycles) {recent_.pop_front();}
@@ -88,6 +95,7 @@ bool StopInference::feed(
 void StopInference::reset()
 {
   recent_.clear();
+  recent_commands_.clear();
   echoed_cycles_ = 0;
   moved_ = false;
 }

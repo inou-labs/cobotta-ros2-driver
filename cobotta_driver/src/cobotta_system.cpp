@@ -31,6 +31,13 @@ constexpr const char * kGpio = "arm";
 std::optional<double> one_whole(const bcap::Reply & reply, double lowest, double highest)
 {
   if (reply.values.size() != 1) {return std::nullopt;}
+  // An integer scalar only: a BOOL FALSE or a real is not taken for a count, a word or a handle.
+  const auto & value = reply.values[0];
+  if (value.array || (value.vt != bcap::kI2 && value.vt != bcap::kI4 && value.vt != bcap::kUi1 &&
+    value.vt != bcap::kUi2 && value.vt != bcap::kUi4))
+  {
+    return std::nullopt;
+  }
   auto n = bcap::numbers_of(reply.values[0]);
   if (!n || n->size() != 1) {return std::nullopt;}
   const double v = (*n)[0];
@@ -473,7 +480,9 @@ bool CobottaSystem::send(Ask ask)
     case Ask::kNone: return false;
   }
   std::string why;
-  if (!link_.send(func, args, config_.call_timeout_ms, &why)) {
+  // In the cycle, sending may take at most the cycle's wait: a stalled send is a fault, not a
+  // cycle that blocks for the whole communication deadline.
+  if (!link_.send(func, args, std::max(1, config_.read_wait_ms), &why)) {
     raise_fault("sending: " + why);
     return false;
   }
@@ -650,6 +659,14 @@ void CobottaSystem::take_gpio_requests()
   }
 }
 
+bool CobottaSystem::command_new_since_resume(const Joints & command) const
+{
+  // Changed from the held command and from the command when the latest resume came (a resume
+  // replacing another during the checks moves that point too).
+  return largest_difference(command, held_command_rad_) > 1e-9 &&
+         largest_difference(command, command_at_grant_rad_) > 1e-9;
+}
+
 void CobottaSystem::begin_leaving(const Joints & command)
 {
   held_command_rad_ = command;
@@ -684,7 +701,9 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
         if (link_.in_flight()) {break;}
         // The first move after entering: the grant is checked again here, at the moment the arm
         // would start (the command may have changed while the motors and errors were read).
-        if (first_move_pending_ && !grant_.admits(config_, command, now)) {
+        if (first_move_pending_ &&
+          (!grant_.admits(config_, command, now) || !command_new_since_resume(command)))
+        {
           RCLCPP_WARN(logger_, "The first command is not the granted start any more: stopping");
           begin_leaving(command);
           break;
@@ -700,8 +719,7 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
       }
     case Mode::kHeld: {
         hold_wanted_ = false;
-        const bool moved_from_hold = largest_difference(command, held_command_rad_) > 1e-9 &&
-          largest_difference(command, command_at_grant_rad_) > 1e-9;
+        const bool moved_from_hold = command_new_since_resume(command);
         if (!grant_.granted() || !moved_from_hold || !last_reading_rad_ || link_.in_flight()) {
           break;
         }
@@ -733,7 +751,8 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
           break;
         }
         if (largest_difference(*this_cycle_reading_, still_at_rad_) > config_.still_tolerance_rad ||
-          largest_difference(command, *this_cycle_reading_) > config_.max_step_rad)
+          largest_difference(command, *this_cycle_reading_) > config_.max_step_rad ||
+          !command_new_since_resume(command))
         {
           RCLCPP_WARN(logger_, "The arm moved while checking, or the command is too far: "
             "not entering");

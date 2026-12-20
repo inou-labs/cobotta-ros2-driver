@@ -157,6 +157,17 @@ TEST(StopInference, StopsWhenTheCancelReadingIsMissedAndTheArmLags)
   EXPECT_TRUE(s.feed(at(0.10), at(0.104), 0.002));
 }
 
+TEST(StopInference, StopsAMoveTooSlowToShowInTheReadings)
+{
+  // 0.0001 rad a cycle: 0.001 rad over the window, under the tolerance; the commands moved.
+  StopInference s;
+  for (int i = 0; i < 12; ++i) {
+    EXPECT_FALSE(s.feed(at(0.0001 * (i + 1)), at(0.0001 * i), 0.002));
+  }
+  EXPECT_FALSE(s.feed(at(0.0012), at(0.0012), 0.002));
+  EXPECT_TRUE(s.feed(at(0.0012), at(0.0012), 0.002));
+}
+
 TEST(StopInference, DoesNotStopAnArmThatIsStill)
 {
   StopInference s;

@@ -77,9 +77,10 @@ TcpSocket::Io TcpSocket::send_all(const std::string & data, int timeout_ms)
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   std::size_t sent = 0;
   while (sent < data.size()) {
-    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-      deadline - std::chrono::steady_clock::now()).count();
-    if (left <= 0) {return Io::kTimedOut;}
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= deadline) {return Io::kTimedOut;}
+    // Rounded up: what is left of the last millisecond is still waited for.
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count();
     pollfd p{fd_, POLLOUT, 0};
     int rc = ::poll(&p, 1, static_cast<int>(left));
     if (rc == 0) {return Io::kTimedOut;}

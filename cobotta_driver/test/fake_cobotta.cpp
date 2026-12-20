@@ -181,7 +181,11 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close)
           joints_deg_[0] += move_on_sys_state_deg;
           return ok({bcap::i4(motors_on ? 0x4 : 0x0)});
         }
-        if (c == "GetCurErrorCount") {return ok({bcap::i4(errors)});}
+        if (c == "GetCurErrorCount") {
+          bcap::Value n = bcap::i4(errors);
+          if (bool_error_count) {n.vt = bcap::kBool; n.numbers = {0.0};}
+          return ok({n});
+        }
         return fail();
       }
     case bcap::kRobotExecute: {

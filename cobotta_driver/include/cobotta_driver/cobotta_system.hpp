@@ -76,6 +76,7 @@ private:
   void become(Mode mode);
   void take_gpio_requests();
   void begin_leaving(const Joints & command);
+  bool command_new_since_resume(const Joints & command) const;
   bool finish_in_flight_blocking(std::string * why);
 
   rclcpp::Logger logger_ = rclcpp::get_logger("CobottaSystem");

@@ -45,7 +45,8 @@ public:
   std::atomic<bool> refuse_take_arm{false};
   std::atomic<bool> fail_slv_move{false};
   std::atomic<bool> nan_in_cur_jnt{false};
-  std::atomic<bool> bool_cur_jnt{false};  // CurJnt answers 8 BOOLs (a wrong type, right length)
+  std::atomic<bool> bool_cur_jnt{false};
+  std::atomic<bool> bool_error_count{false};  // GetCurErrorCount answers BOOL FALSE  // CurJnt answers 8 BOOLs (a wrong type, right length)
   std::atomic<bool> fail_recv_format{false};  // slvRecvFormat refused
   std::atomic<bool> swallow_replies{false};  // stops answering (the call stays unanswered)
   std::atomic<bool> close_on_slv_move{false};  // closes the connection instead of answering

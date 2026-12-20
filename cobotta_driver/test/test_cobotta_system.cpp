@@ -351,7 +351,9 @@ TEST_F(CobottaSystemTest, HoldsOnRequestAndResumesOnlyForTheGrantedStart)
   }
   (void)command("arm/resume_start_1").set_value(here + 0.3);
   (void)command("arm/resume_request").set_value(1.0);
-  ASSERT_EQ(run(20, [&](int) {set_joint1(here + 0.005);}), return_type::OK);
+  // The command changes after the resume and stays within a step of the arm: only the start
+  // differs.
+  ASSERT_EQ(run(20, [&](int i) {set_joint1(here + 0.005 + 0.0005 * i);}), return_type::OK);
   EXPECT_FALSE(hw->in_slave_mode());
   EXPECT_EQ(fake.count("slvChangeMode"), entries);
 
@@ -554,6 +556,41 @@ TEST_F(CobottaSystemTest, AReadingOutsideTheLimitsFaults)
   fake.set_joints_deg(j);
   EXPECT_EQ(run(10), return_type::ERROR);
   EXPECT_NE(hw->fault().find("outside its limits"), std::string::npos) << hw->fault();
+}
+
+TEST_F(CobottaSystemTest, AResumeReplacedDuringTheChecksDoesNotStartTheOldCommand)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(20), return_type::OK);
+  const double here = joint1();
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(
+      state_of("joint_" + std::to_string(j) + "/position"));
+  }
+  (void)command("arm/resume_start_1").set_value(here + 0.01);
+  (void)command("arm/resume_request").set_value(1.0);  // A
+  const auto moves = fake.count("slvMove");
+  const auto motor_reads = fake.count("SysState");
+  // Cycle 1: A's start, the checks begin. Cycle 2: resume B for the same start, while the
+  // command is still the one A was checked with.
+  ASSERT_EQ(run(40, [&](int i) {
+      set_joint1(i == 0 ? here : here + 0.01);
+      if (i == 2) {(void)command("arm/resume_request").set_value(2.0);}
+    }), return_type::OK);
+  EXPECT_GT(fake.count("SysState"), motor_reads);
+  EXPECT_EQ(fake.count("slvMove"), moves);
+  EXPECT_NEAR(fake.joints_deg()[0] * kPi / 180.0, here, 1e-6);
+}
+
+TEST_F(CobottaSystemTest, AnErrorCountOfTheWrongTypeIsRefused)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  fake.bool_error_count = true;
+  EXPECT_FALSE(activate());
+  fake.bool_error_count = false;
+  EXPECT_EQ(fake.count("TakeArm"), 0u);
 }
 
 TEST_F(CobottaSystemTest, ANotWholeResumeCounterIsNoRequest)
