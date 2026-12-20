@@ -5,6 +5,7 @@ DENSO COBOTTA の ROS 2（Jazzy）ドライバ。Inou Robot Studio が持つ。
 - 腕の軌道（b-CAP の slave mode）・手（電動ハンド）・IO・状態を、監督ノード（`inou-robot-studio-ros2` の
   `inou_arm_supervisor`）からだけ受ける。
 - **モータは入れない・エラーは消さない・STO の状態は解除しない**（ペンダントで人が行う）。
+- 設計：[`docs/cobotta-driver-design.md`](docs/cobotta-driver-design.md)
 - 規約：[AGENTS.md](AGENTS.md)
 
 > **作り始めたところ。実機ではまだ一度も動かしていない。**
