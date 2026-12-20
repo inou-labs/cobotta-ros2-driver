@@ -208,7 +208,9 @@ std::optional<HandConfig> parse_hand_config(
     !whole(p, "command_timeout_ms", &c.command_timeout_ms, 1, 10000, why) ||
     !whole(p, "hand_settle_ms", &c.settle_ms, 0, 60000, why) ||
     !whole(p, "hand_poll_ms", &c.poll_ms, 1, 1000, why) ||
-    !whole(p, "hand_still_min_ms", &c.still_min_ms, 0, 5000, why) ||
+    // At least 80 ms: HandBusyState went false about 40 ms before the fingers stopped
+    // (2026-11-02); less would take a slow motion's last 40 ms for still.
+    !whole(p, "hand_still_min_ms", &c.still_min_ms, 80, 5000, why) ||
     !whole(p, "hand_motion_timeout_ms", &c.motion_timeout_ms, 1, 120000, why))
   {
     return std::nullopt;

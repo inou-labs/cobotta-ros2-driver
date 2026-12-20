@@ -48,6 +48,11 @@ std::optional<double> one_whole(const bcap::Reply & reply, double lowest, double
 
 CobottaSystem::~CobottaSystem()
 {
+  // Gone: the hand of the same COBOTTA must not take this arm for held any more.
+  if (board_) {
+    board_->arm_held = false;
+    board_->arm_present = false;
+  }
   if (connected_ && !faulted_) {
     std::string ignored;
     finish_in_flight_blocking(&ignored);
@@ -442,6 +447,8 @@ CallbackReturn CobottaSystem::on_shutdown(const rclcpp_lifecycle::State & s)
 
 CallbackReturn CobottaSystem::on_error(const rclcpp_lifecycle::State &)
 {
+  active_ = false;
+  if (board_) {board_->arm_held = false;}
   // The connection is already gone (raise_fault closed it). Nothing more is sent.
   link_.close();
   connected_ = false;
@@ -668,7 +675,10 @@ void CobottaSystem::take_gpio_requests()
     hold_request_seen_ = hold_request_;
     resume_request_seen_ = resume_request_;
     hold_wanted_ = true;
-    if (std::isfinite(hold_request_)) {hold_pending_ = hold_request_;}
+    if (std::isfinite(hold_request_)) {
+      hold_pending_ = hold_request_;
+      hold_taken_at_ = Clock::now();
+    }
     grant_.drop();
     return;
   }
@@ -708,8 +718,9 @@ void CobottaSystem::post_held(Clock::time_point now)
   const bool held_and_still = active_ && !faulted_ && mode_ == Mode::kHeld &&
     this_cycle_reading_.has_value() && still_.still(config_, now);
   if (board_) {board_->arm_held = held_and_still;}
-  // A hold is answered by a fresh reading while held (not by the held flag alone).
-  if (hold_pending_ && !faulted_ && mode_ == Mode::kHeld && this_cycle_reading_) {
+  // A hold is answered by a reading taken after it, with the arm held and still (not by the held
+  // flag alone, and not by this cycle's reading, which came before the request was seen).
+  if (hold_pending_ && held_and_still && last_reading_at_ > hold_taken_at_) {
     hold_done_state_ = *hold_pending_;
     hold_pending_.reset();
   }

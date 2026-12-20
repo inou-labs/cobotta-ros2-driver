@@ -8,12 +8,12 @@ uint8 NOT_READY = 5           # ハンドが止まっていると分かってい
 uint8 GRIP_NOT_ALLOWED = 6    # ペンダントの把持速度が設定に無い、または上限より速い
 uint8 REFUSED = 7             # コントローラがエラーで返した
 uint8 BLOCKED = 8             # 移動がその幅の手前で止まった（status は BLOCKED になる）
-uint8 GRIPPED = 9             # 把持が閉じ切る前に止まった：何か挟んでいる
+uint8 GRIPPED = 9             # 把持が閉じ切る前に止まった（観測だけ。正しくつかんだか、引っかかったかは言わない。試料を持つ前に人が見る）
 uint8 EMPTY = 10              # 把持が閉じ切った：何も挟んでいない
 uint8 NO_ANSWER = 11          # 返事が無くなった。ドライバは止まった（人が電源を入れ直す）
 uint8 TIMED_OUT = 12          # hand_motion_timeout_ms のうちに止まらなかった（BLOCKED になる）
-uint8 STOPPED = 13            # 途中で止める依頼が来た。止まった所にいる
-uint8 CANCELLED = 14          # 終わる前にハンドが止められた（deactivate）
+uint8 STOPPED = 13            # 動いている途中で止める依頼が来て、止まったと読めた。止まった所にいる
+uint8 CANCELLED = 14          # 終わらなかった：deactivate された、始める前に止める依頼が来た（始めていない）、保持が再開を取り消した
 uint8 NOT_ANSWERED_BY_HARDWARE = 100  # ハードウェアが時間内に答えなかった（このコントローラが動いていない場合も）。走ったかは分からない
 
 uint8 code

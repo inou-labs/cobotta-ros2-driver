@@ -41,7 +41,7 @@ enum Command : std::size_t
 enum State : std::size_t
 {
   kHeld, kArmFaulted, kHoldDone, kDone, kResult, kResultWidth, kStopDone, kStopResult, kWidthMm, kMoving,
-  kStatus, kHandFaulted, kReadingSeq,
+  kStatus, kHandFaulted, kReadingSeq, kStopWidth,
 };
 
 double usable(double v)
@@ -62,12 +62,12 @@ std::string meaning_of(std::uint8_t code)
     case HandResult::GRIP_NOT_ALLOWED: return "the pendant's grip speed is not in the settings, or is above the speed limit";
     case HandResult::REFUSED: return "the controller refused it";
     case HandResult::BLOCKED: return "the hand came to rest short of the width: blocked until a person looks and the driver is started again";
-    case HandResult::GRIPPED: return "gripped: it came to rest before closing to the end";
+    case HandResult::GRIPPED: return "came to rest before closing to the end (an observation: whether it holds the right thing is not said)";
     case HandResult::EMPTY: return "closed to the end: nothing is held";
     case HandResult::NO_ANSWER: return "an answer was lost: the driver stopped; a person power-cycles the controller and starts it again";
     case HandResult::TIMED_OUT: return "not still in time: blocked until a person looks";
     case HandResult::STOPPED: return "a stop came during it; it is at rest where it stopped";
-    case HandResult::CANCELLED: return "the hand was deactivated before it finished";
+    case HandResult::CANCELLED: return "not finished: the hand was deactivated, a stop came before it started (it was not started), or a hold cancelled a resume";
     case HandResult::NOT_ANSWERED_BY_HARDWARE: return "the hardware did not answer in time (or this controller is not active); whether it ran is unknown";
   }
   return "unknown code " + std::to_string(code);
@@ -106,7 +106,7 @@ InterfaceConfiguration CobottaController::state_interface_configuration() const
   InterfaceConfiguration c{interface_configuration_type::INDIVIDUAL, {}};
   c.names = {arm_ + "/held", arm_ + "/faulted", arm_ + "/hold_done"};
   for (const char * n : {"request_done", "request_result", "request_width_mm", "stop_done",
-      "stop_result", "width_mm", "moving", "status", "faulted", "reading_seq"})
+      "stop_result", "width_mm", "moving", "status", "faulted", "reading_seq", "stop_width_mm"})
   {
     c.names.push_back(hand_ + "/" + n);
   }
@@ -197,7 +197,8 @@ CallbackReturn CobottaController::on_activate(const rclcpp_lifecycle::State &)
   next_resume_ = usable(command_interfaces_[kResumeRequest].get_value()) + 1.0;
   hand_slot_ = Slot{};
   stop_slot_ = Slot{};
-  arm_slot_ = Slot{};
+  hold_slot_ = Slot{};
+  resume_slot_ = Slot{};
   ++activation_;
   published_once_ = false;
   active_ = true;
@@ -209,7 +210,7 @@ CallbackReturn CobottaController::on_deactivate(const rclcpp_lifecycle::State &)
   active_ = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (Slot * s : {&hand_slot_, &stop_slot_, &arm_slot_}) {
+    for (Slot * s : {&hand_slot_, &stop_slot_, &hold_slot_, &resume_slot_}) {
       if (s->taken && !s->answered) {
         s->answered = true;
         s->result.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
@@ -309,8 +310,13 @@ bool CobottaController::ask_arm(
     *why = "this controller is not active";
     return false;
   }
-  if (arm_slot_.taken) {
-    *why = "another hold or resume is on its way";
+  Slot & slot = kind == 1 ? hold_slot_ : resume_slot_;
+  if (slot.taken) {
+    *why = kind == 1 ? "another hold is on its way" : "another resume is on its way";
+    return false;
+  }
+  if (kind == 2 && hold_slot_.taken) {
+    *why = "a hold is on its way";
     return false;
   }
   if (kind == 2) {
@@ -321,24 +327,26 @@ bool CobottaController::ask_arm(
       }
     }
   }
-  arm_slot_ = Slot{};
-  arm_slot_.taken = true;
-  arm_slot_.activation = activation_;
-  arm_slot_.kind = kind;
-  arm_slot_.start_rad = start_rad;
+  slot = Slot{};
+  slot.taken = true;
+  slot.activation = activation_;
+  slot.kind = kind;
+  slot.start_rad = start_rad;
   if (kind == 1) {
-    arm_slot_.seq = next_hold_;
+    slot.seq = next_hold_;
     next_hold_ += 1.0;
   } else {
-    arm_slot_.seq = next_resume_;
+    slot.seq = next_resume_;
     next_resume_ += 1.0;
   }
   HandResult result;
-  const bool answered = wait(arm_slot_, activation_, kind == 1 ? hold_timeout_ : answer_timeout_,
+  const bool answered = wait(slot, activation_, kind == 1 ? hold_timeout_ : answer_timeout_,
       lock, &result, false);
   // Answered by a deactivation is not done.
   if (!answered || result.code != HandResult::DONE) {
-    *why = kind == 1 ? "the arm did not say it is held in time" : "not written in time";
+    *why = kind == 1 ? "the arm did not say it is held in time" :
+      answered && result.code == HandResult::CANCELLED ? "cancelled by a hold" :
+      "not written in time";
     return false;
   }
   *why = kind == 1 ? "held" : "written (the arm enters only when a trajectory from this start comes)";
@@ -381,35 +389,41 @@ controller_interface::return_type CobottaController::update(
         const double code = state(kStopResult);
         stop_slot_.result.code = std::isfinite(code) && code >= 0 && code < 100 ?
           static_cast<std::uint8_t>(code) : HandResult::NOT_ANSWERED_BY_HARDWARE;
-        stop_slot_.result.width_mm = state(kWidthMm);
+        stop_slot_.result.width_mm = state(kStopWidth);  // the stop's own (NaN if not still)
         stop_slot_.answered = true;
         notify = true;
         if (stop_slot_.abandoned) {stop_slot_ = Slot{};}
       }
     }
-    // The arm's hold or resume.
-    if (arm_slot_.taken && !arm_slot_.answered) {
-      if (!arm_slot_.written) {
-        bool ok = true;
-        if (arm_slot_.kind == 2) {
-          // The start first: the driver reads it when it sees the new resume_request.
-          for (std::size_t i = 0; i < 6; ++i) {
-            ok = ok && put(command_interfaces_[kResumeStart1 + i], arm_slot_.start_rad[i]);
-          }
-          ok = ok && put(command_interfaces_[kResumeRequest], arm_slot_.seq);
-          // A resume is answered by being written.
-          arm_slot_.answered = ok;
-          arm_slot_.result.code = HandResult::DONE;
-          notify = notify || ok;
-        } else {
-          ok = put(command_interfaces_[kHoldRequest], arm_slot_.seq);
+    // The arm's hold: before the resume, and a resume not yet written is cancelled by it.
+    if (hold_slot_.taken && !hold_slot_.answered) {
+      if (!hold_slot_.written) {
+        hold_slot_.written = put(command_interfaces_[kHoldRequest], hold_slot_.seq);
+        if (resume_slot_.taken && !resume_slot_.written && !resume_slot_.answered) {
+          resume_slot_.answered = true;
+          resume_slot_.result.code = HandResult::CANCELLED;
+          notify = true;
         }
-        arm_slot_.written = ok;
-      } else if (arm_slot_.kind == 1 && state(kHoldDone) == arm_slot_.seq &&
-        state(kHeld) == 1.0 && state(kArmFaulted) == 0.0)
+      } else if (state(kHoldDone) == hold_slot_.seq && state(kHeld) == 1.0 &&
+        state(kArmFaulted) == 0.0)
       {
-        arm_slot_.answered = true;
-        arm_slot_.result.code = HandResult::DONE;
+        hold_slot_.answered = true;
+        hold_slot_.result.code = HandResult::DONE;
+        notify = true;
+      }
+    }
+    // The resume: the start first (the driver reads it when it sees the new resume_request); it
+    // is answered by being written.
+    if (resume_slot_.taken && !resume_slot_.answered && !resume_slot_.written) {
+      bool ok = true;
+      for (std::size_t i = 0; i < 6; ++i) {
+        ok = ok && put(command_interfaces_[kResumeStart1 + i], resume_slot_.start_rad[i]);
+      }
+      ok = ok && put(command_interfaces_[kResumeRequest], resume_slot_.seq);
+      if (ok) {
+        resume_slot_.written = true;
+        resume_slot_.answered = true;
+        resume_slot_.result.code = HandResult::DONE;
         notify = true;
       }
     }

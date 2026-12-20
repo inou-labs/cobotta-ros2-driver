@@ -100,6 +100,7 @@ private:
   double held_state_ = 1.0;
   double hold_done_state_ = 0.0;  // the hold_request answered by a fresh reading while held
   std::optional<double> hold_pending_;  // a hold_request taken, not yet answered
+  Clock::time_point hold_taken_at_{};   // answered only by a reading handed out after this
   bool active_ = false;  // activated, and not deactivating
   // The hand may start only while this arm is active, held, not faulted and read still.
   void post_held(Clock::time_point now);

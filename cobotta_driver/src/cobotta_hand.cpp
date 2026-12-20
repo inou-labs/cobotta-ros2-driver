@@ -49,6 +49,8 @@ CobottaHand::~CobottaHand()
 {
   end_worker();
   link_.close();
+  // Gone: the arm of the same COBOTTA must not take this hand for still any more.
+  if (board_) {board_->hand_unsettled = true;}
 }
 
 CallbackReturn CobottaHand::on_init(const hardware_interface::HardwareInfo & info)
@@ -73,6 +75,7 @@ CallbackReturn CobottaHand::on_init(const hardware_interface::HardwareInfo & inf
   }
   width_state_ = kNan;
   result_width_state_ = kNan;
+  stop_width_state_ = kNan;
   return CallbackReturn::SUCCESS;
 }
 
@@ -89,6 +92,7 @@ std::vector<hardware_interface::StateInterface> CobottaHand::export_state_interf
   out.emplace_back(kGpio, "status", &status_state_);
   out.emplace_back(kGpio, "faulted", &faulted_state_);
   out.emplace_back(kGpio, "reading_seq", &reading_state_);
+  out.emplace_back(kGpio, "stop_width_mm", &stop_width_state_);
   return out;
 }
 
@@ -269,6 +273,7 @@ CallbackReturn CobottaHand::on_error(const rclcpp_lifecycle::State &)
 {
   end_worker();
   link_.close();
+  if (board_) {board_->hand_unsettled = true;}
   return CallbackReturn::SUCCESS;
 }
 
@@ -301,6 +306,7 @@ hardware_interface::return_type CobottaHand::read(const rclcpp::Time &, const rc
   result_width_state_ = done_.width_mm;
   stop_done_state_ = stop_done_seq_;
   stop_result_state_ = static_cast<double>(stop_done_.result);
+  stop_width_state_ = stop_done_.width_mm;
   width_state_ = width_mm_;
   moving_state_ = moving_ ? 1.0 : 0.0;
   status_state_ = static_cast<double>(status_);
@@ -323,7 +329,7 @@ hardware_interface::return_type CobottaHand::write(const rclcpp::Time &, const r
       if (pending_) {
         // Not started yet: a stop means it is not started at all.
         done_seq_ = pending_->seq;
-        done_ = Outcome{HandResult::kStopped, kNan};
+        done_ = Outcome{HandResult::kCancelled, kNan};
         pending_.reset();
       }
     }
@@ -335,7 +341,11 @@ hardware_interface::return_type CobottaHand::write(const rclcpp::Time &, const r
       if (stopping) {
         // A stop in the same cycle: this request is not started.
         done_seq_ = r.seq;
-        done_ = Outcome{HandResult::kStopped, kNan};
+        done_ = Outcome{HandResult::kCancelled, kNan};
+      } else if (faulted_) {
+        // Nothing is sent after a lost answer.
+        done_seq_ = r.seq;
+        done_ = Outcome{HandResult::kNoAnswer, kNan};
       } else if (request_running_ || pending_) {
         // One at a time: this one is answered BUSY and never started.
         done_seq_ = r.seq;
@@ -651,7 +661,20 @@ void CobottaHand::worker_loop()
     wake_.wait_for(lock, std::chrono::milliseconds(config_.poll_ms),
       [&] {return !running_ || pending_.has_value() || stop_pending_.has_value();});
     if (!running_) {break;}
-    if (faulted_) {continue;}
+    if (faulted_) {
+      // Nothing more is sent: what is waiting is answered, and this thread ends.
+      if (pending_) {
+        done_seq_ = pending_->seq;
+        done_ = Outcome{HandResult::kNoAnswer, kNan};
+        pending_.reset();
+      }
+      if (stop_pending_) {
+        stop_done_seq_ = *stop_pending_;
+        stop_done_ = Outcome{HandResult::kNoAnswer, kNan};
+        stop_pending_.reset();
+      }
+      break;
+    }
     if (stop_pending_) {
       const double seq = *stop_pending_;
       stop_pending_.reset();

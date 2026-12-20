@@ -364,8 +364,11 @@ TEST_F(CobottaSystemTest, HoldsOnRequestAndResumesOnlyForTheGrantedStart)
   ASSERT_TRUE(activate());
   ASSERT_EQ(run(10, [&](int i) {set_joint1(0.004 * i);}), return_type::OK);
   (void)command("arm/hold_request").set_value(1.0);
-  ASSERT_EQ(run(20), return_type::OK);
+  ASSERT_EQ(run(2), return_type::OK);
+  EXPECT_NE(state_of("arm/hold_done"), 1.0);  // not before held and read still after it
+  ASSERT_EQ(run(30), return_type::OK);
   EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(state_of("arm/hold_done"), 1.0);
   const double here = joint1();
   ASSERT_FALSE(std::isnan(here));
   std::array<double, 6> here_all{};

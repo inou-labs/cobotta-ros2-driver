@@ -86,7 +86,9 @@ private:
 
   std::mutex mutex_;
   std::condition_variable answered_;
-  Slot hand_slot_, stop_slot_, arm_slot_;  // mutex_
+  // A hold has its own slot: it is never refused because a resume is on its way, and it cancels
+  // a resume not yet written.
+  Slot hand_slot_, stop_slot_, hold_slot_, resume_slot_;  // mutex_
   double next_seq_ = 0.0, next_stop_ = 0.0, next_hold_ = 0.0, next_resume_ = 0.0;  // mutex_
   std::uint64_t activation_ = 0;  // mutex_
   std::atomic<bool> active_{false};

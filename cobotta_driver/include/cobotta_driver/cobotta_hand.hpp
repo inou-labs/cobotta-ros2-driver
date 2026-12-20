@@ -153,7 +153,7 @@ private:
   double seq_command_ = 0, kind_command_ = 0, width_command_ = 0, speed_command_ = 0,
     force_command_ = 0, stop_command_ = 0;
   double done_state_ = 0, result_state_ = 0, result_width_state_ = 0, stop_done_state_ = 0,
-    stop_result_state_ = 0, width_state_ = 0, moving_state_ = 0, status_state_ = 0,
+    stop_result_state_ = 0, stop_width_state_ = 0, width_state_ = 0, moving_state_ = 0, status_state_ = 0,
     faulted_state_ = 0;
   double last_seq_seen_ = 0.0, last_stop_seen_ = 0.0;  // write() only
   double reading_state_ = 0;

@@ -41,7 +41,8 @@ JOINTS = [f'joint_{i}' for i in range(1, 7)]
 HAND_COMMANDS = ['request_seq', 'request_kind', 'request_width_mm', 'request_speed_mm_s',
                  'request_force_n', 'stop_seq']
 HAND_STATES = ['request_done', 'request_result', 'request_width_mm', 'stop_done', 'stop_result',
-               'width_mm', 'moving', 'status', 'faulted', 'reading_seq']
+               'width_mm', 'moving', 'status', 'faulted', 'reading_seq',
+               'stop_width_mm']
 
 
 def urdf(port):

@@ -146,6 +146,9 @@ TEST_F(CobottaHandTest, RefusesToLoadWithoutItsLimits)
   }
   EXPECT_EQ(init({{"hand_min_width_mm", "30"}}), CallbackReturn::ERROR);
   EXPECT_EQ(init({{"hand_max_force_n", "101"}}), CallbackReturn::ERROR);  // HandMoveH's int32
+  // Under 80 ms of not-busy is not still (HandBusyState ends about 40 ms early).
+  EXPECT_EQ(init({{"hand_still_min_ms", "0"}}), CallbackReturn::ERROR);
+  EXPECT_EQ(init({{"hand_still_min_ms", "79"}}), CallbackReturn::ERROR);
 }
 
 TEST_F(CobottaHandTest, IsNotReadyUntilTwoReadsSayStill)
@@ -419,7 +422,7 @@ TEST_F(CobottaHandTest, ARequestInTheSameCycleAsAStopIsNotStarted)
   set("request_seq", 1.0);
   set("stop_seq", 1.0);
   ASSERT_TRUE(cycle_until([&] {return get("request_done") == 1.0 && get("stop_done") == 1.0;}));
-  EXPECT_EQ(get("request_result"), code(HandResult::kStopped));
+  EXPECT_EQ(get("request_result"), code(HandResult::kCancelled));  // never started
   EXPECT_EQ(get("stop_result"), code(HandResult::kDone));
   std::this_thread::sleep_for(200ms);
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
@@ -463,6 +466,42 @@ TEST_F(CobottaHandTest, ALostAnswerFaultsTheHandAndTheArm)
   EXPECT_EQ(fake.commands().size(), sent);
   EXPECT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::ERROR);
   EXPECT_EQ(hw->on_configure(lifecycle), CallbackReturn::FAILURE);
+}
+
+TEST_F(CobottaHandTest, AStopWaitingWhenTheAnswerIsLostIsAnsweredAndTheThreadEnds)
+{
+  fake.swallow("HandMoveA");
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  set("request_kind", kMove);
+  set("request_width_mm", 10.0);
+  set("request_speed_mm_s", 20.0);
+  set("request_seq", 1.0);
+  // The stop comes while HandMoveA waits for its (lost) answer.
+  ASSERT_TRUE(cycle_until([&] {return fake.count("HandMoveA") == 1u;}));
+  set("stop_seq", 1.0);
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == 1.0 && get("stop_done") == 1.0;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kNoAnswer));
+  EXPECT_EQ(get("stop_result"), code(HandResult::kNoAnswer));
+  EXPECT_EQ(fake.count("HandStop"), 0u);
+  // A later request is answered at once, and nothing is sent.
+  set("request_seq", 2.0);
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == 2.0;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kNoAnswer));
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::ERROR);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 500ms);
+}
+
+TEST_F(CobottaHandTest, AGoneHandIsNotStillForTheArm)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  EXPECT_FALSE(board->hand_unsettled);
+  hw.reset();
+  EXPECT_TRUE(board->hand_unsettled);
 }
 
 TEST_F(CobottaHandTest, ARefusedMoveIsRefusedNotAFault)
@@ -565,6 +604,25 @@ TEST_F(CobottaHandTest, ADeactivatedArmIsNotHeldForTheHand)
   ASSERT_EQ(arm->on_activate(lifecycle), CallbackReturn::SUCCESS);
   ASSERT_EQ(arm->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
   EXPECT_FALSE(board->arm_held);  // held, but not active
+  ASSERT_EQ(arm->on_activate(lifecycle), CallbackReturn::SUCCESS);  // again: starts held
+  {
+    // No hand component here: only the arm's loop runs.
+    ArmLoop loop(*arm);
+    const auto until = std::chrono::steady_clock::now() + 3s;
+    while (!board->arm_held && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(10ms);
+    }
+    ASSERT_TRUE(board->arm_held);
+  }
+  arm.reset();
+  EXPECT_FALSE(board->arm_held);  // gone
+  arm = std::make_unique<CobottaSystem>();
+  ASSERT_EQ(arm->on_init(description(test_params(fake.port()))), CallbackReturn::SUCCESS);
+  arm_states = arm->export_state_interfaces();
+  arm_commands = arm->export_command_interfaces();
+  ASSERT_EQ(arm->on_configure(lifecycle), CallbackReturn::SUCCESS);
+  ASSERT_EQ(arm->on_activate(lifecycle), CallbackReturn::SUCCESS);
+  ASSERT_EQ(arm->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
   // Its cycle may still run while inactive: it reads the arm still, and still does not say held.
   {
     ArmLoop loop(*arm);
