@@ -95,7 +95,15 @@ std::optional<Joints> CobottaSystem::joints_of(const bcap::Reply & reply, std::s
     *why = "the joint answer has " + std::to_string(reply.values.size()) + " values";
     return std::nullopt;
   }
-  auto numbers = bcap::numbers_of(reply.values[0]);
+  // Joint angles come as an array of doubles (or floats): a BOOL or integer array of the right
+  // length is not taken for angles.
+  const auto & v = reply.values[0];
+  if (!v.array || (v.vt != bcap::kR8 && v.vt != bcap::kR4)) {
+    *why = "the joint answer is not an array of reals (VARIANT type " + std::to_string(v.vt) +
+      ")";
+    return std::nullopt;
+  }
+  auto numbers = bcap::numbers_of(v);
   if (!numbers || numbers->size() != config_.joint_values) {
     *why = "the joint answer does not carry " + std::to_string(config_.joint_values) +
       " numbers";
@@ -274,6 +282,16 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
         return CallbackReturn::ERROR;
       }
       RCLCPP_ERROR(logger_, "Not activating: %s", what.c_str());
+      // The arm taken already is given back; if that is not confirmed, a fault.
+      if (arm_taken_) {
+        bcap::Reply g;
+        std::string gwhy;
+        if (!robot_execute("GiveArm", bcap::empty(), &g, &gwhy)) {
+          raise_fault("activating failed and the arm was not given back: " + gwhy);
+          return CallbackReturn::ERROR;
+        }
+        arm_taken_ = false;
+      }
       return CallbackReturn::FAILURE;
     };
   // Read, never switched or cleared (design §2, §4).
@@ -394,6 +412,9 @@ void CobottaSystem::raise_fault(const std::string & why)
 
 void CobottaSystem::become(Mode mode)
 {
+  // Back to held, from anywhere (a refused motor, error or entry check, a hold, a stop): the
+  // resume is used up. Entering again needs a new one from the supervisor.
+  if (mode == Mode::kHeld) {grant_.drop();}
   mode_ = mode;
   sent_for_mode_ = false;
   // 1 only where slave mode is known to be off: not while leaving or entering is in flight.
@@ -591,6 +612,7 @@ void CobottaSystem::take_gpio_requests()
   }
   if (resume_request_ != resume_request_seen_) {
     resume_request_seen_ = resume_request_;
+    grant_.drop();  // a new request replaces the old one, even when it is not valid itself
     if (all_finite(resume_start_rad_)) {
       grant_.grant(resume_start_rad_, Clock::now());
     } else {

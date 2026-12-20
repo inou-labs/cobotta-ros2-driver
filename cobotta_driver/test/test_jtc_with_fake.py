@@ -9,6 +9,7 @@
 #
 # Passing here says nothing about the real controller.
 import os
+import random
 import tempfile
 import time
 import unittest
@@ -26,6 +27,12 @@ import rclpy
 from rclpy.action import ActionClient
 from sensor_msgs.msg import JointState
 from trajectory_msgs.msg import JointTrajectoryPoint
+
+# Kept off any real robot's ROS graph: this machine only, a domain of its own, and its own
+# namespace, all set before rclpy starts and inherited by every process the launch starts.
+os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE'] = 'LOCALHOST'
+os.environ['ROS_DOMAIN_ID'] = str(random.randint(150, 200))
+NS = 'cobotta_driver_test'
 
 PORT = 50071
 JOINTS = [f'joint_{i}' for i in range(1, 7)]
@@ -63,7 +70,7 @@ def urdf():
 GPIO_COMMANDS = ['hold_request', 'resume_request'] + [f'resume_start_{i}' for i in range(1, 7)]
 
 CONTROLLERS = f"""
-controller_manager:
+/{NS}/controller_manager:
   ros__parameters:
     update_rate: 125
     joint_state_broadcaster:
@@ -72,12 +79,12 @@ controller_manager:
       type: joint_trajectory_controller/JointTrajectoryController
     arm_gpio:
       type: gpio_controllers/GpioCommandController
-joint_trajectory_controller:
+/{NS}/joint_trajectory_controller:
   ros__parameters:
     joints: {JOINTS}
     command_interfaces: [position]
     state_interfaces: [position]
-arm_gpio:
+/{NS}/arm_gpio:
   ros__parameters:
     gpios: [arm]
     command_interfaces:
@@ -99,14 +106,14 @@ def generate_test_description():
     description = {'robot_description': urdf()}
     rsp = launch_ros.actions.Node(
         package='robot_state_publisher', executable='robot_state_publisher',
-        parameters=[description], output='screen')
+        namespace=NS, parameters=[description], output='screen')
     cm = launch_ros.actions.Node(
         package='controller_manager', executable='ros2_control_node',
-        parameters=[controllers.name], output='screen')
+        namespace=NS, parameters=[controllers.name], output='screen')
     spawner = launch_ros.actions.Node(
         package='controller_manager', executable='spawner',
         arguments=['joint_state_broadcaster', 'joint_trajectory_controller', 'arm_gpio',
-                   '--controller-manager-timeout', '30'],
+                   '-c', f'/{NS}/controller_manager', '--controller-manager-timeout', '30'],
         output='screen')
     return launch.LaunchDescription([
         fake,
@@ -124,14 +131,14 @@ class TestJtcWithFake(unittest.TestCase):
         cls.node = rclpy.create_node('test_jtc_with_fake')
         cls.positions = None
         cls.held = None
-        cls.node.create_subscription(JointState, '/joint_states', cls._on_joints, 10)
+        cls.node.create_subscription(JointState, f'/{NS}/joint_states', cls._on_joints, 10)
         cls.node.create_subscription(
-            DynamicInterfaceGroupValues, '/arm_gpio/gpio_states', cls._on_gpio, 10)
+            DynamicInterfaceGroupValues, f'/{NS}/arm_gpio/gpio_states', cls._on_gpio, 10)
         cls.gpio = cls.node.create_publisher(
-            DynamicInterfaceGroupValues, '/arm_gpio/commands', 10)
+            DynamicInterfaceGroupValues, f'/{NS}/arm_gpio/commands', 10)
         cls.action = ActionClient(
             cls.node, FollowJointTrajectory,
-            '/joint_trajectory_controller/follow_joint_trajectory')
+            f'/{NS}/joint_trajectory_controller/follow_joint_trajectory')
 
     @classmethod
     def tearDownClass(cls):

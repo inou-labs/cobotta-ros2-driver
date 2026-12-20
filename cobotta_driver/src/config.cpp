@@ -124,6 +124,11 @@ std::optional<DriverConfig> parse_config(
   {
     return std::nullopt;
   }
+  // The still window keeps readings for 5 s (arm_policy.cpp): a longer window could never pass.
+  if (c.still_window_s > 4.0 || c.still_max_gap_s > c.still_window_s) {
+    *why = "still_window_s must be at most 4 s, and still_max_gap_s at most still_window_s";
+    return std::nullopt;
+  }
 
   if (info.joints.size() != kArmJoints) {
     *why = "the description names " + std::to_string(info.joints.size()) +

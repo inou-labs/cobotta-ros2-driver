@@ -26,7 +26,7 @@ std::string judge_command(const DriverConfig & config, const Joints & command,
   const Joints & last_sent);
 
 // Design §4 "止めてほしいとき", the inferred path: the command has equalled the reading it was
-// handed for two cycles, and the arm was moving when that began (JTC cancelled a moving goal and
+// handed, and has stayed there for the next cycle too, and the arm was moving when that began (JTC cancelled a moving goal and
 // holds the reading). An arm already still whose command echoes its reading is left alone.
 // "Moving" is judged over the last kMovingCycles readings, so a slow move counts too; a missed
 // reading neither confirms nor breaks an echo while the command stays the same.

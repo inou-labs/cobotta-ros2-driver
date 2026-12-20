@@ -64,7 +64,7 @@ if(BUILD_TESTING)
   find_package(launch_testing_ament_cmake REQUIRED)
   add_launch_test(test/test_jtc_with_fake.py
     TIMEOUT 180
-    ENV FAKE_COBOTTA=$<TARGET_FILE:fake_cobotta_server>)
+    ENV FAKE_COBOTTA=$<TARGET_FILE:fake_cobotta_server> ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST)
 endif()
 
 ament_export_include_directories(include)

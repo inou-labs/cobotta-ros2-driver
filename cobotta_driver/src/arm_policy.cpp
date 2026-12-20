@@ -65,14 +65,15 @@ bool StopInference::feed(
   }
   recent_.push_back(*reading);
   if (recent_.size() > kMovingCycles) {recent_.pop_front();}
-  if (largest_difference(command, *reading) < 1e-9) {
-    // Whether the arm was moving when the command began to echo the reading.
-    if (echoed_cycles_ == 0 || largest_difference(command, echoed_command_) >= 1e-9) {
-      moved_ = moving;
-      echoed_cycles_ = 0;
-      echoed_command_ = command;
-    }
+  if (echoed_cycles_ > 0 && largest_difference(command, echoed_command_) < 1e-9) {
+    // The command still holds the reading it echoed: the hold goes on, whether or not the arm
+    // (lagging, decelerating) reads the same now.
     ++echoed_cycles_;
+  } else if (largest_difference(command, *reading) < 1e-9) {
+    // The command began to echo the reading: whether the arm was moving then.
+    moved_ = moving;
+    echoed_cycles_ = 1;
+    echoed_command_ = command;
   } else {
     echoed_cycles_ = 0;
     moved_ = false;

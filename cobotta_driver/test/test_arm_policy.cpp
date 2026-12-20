@@ -63,6 +63,15 @@ TEST(Config, RefusesToBeToldWhatToSendAsAReading)
   }
 }
 
+TEST(Config, RefusesAStillWindowLongerThanTheHistory)
+{
+  std::string why;
+  auto p = test_params(5007);
+  p["still_window_s"] = "6.0";
+  EXPECT_FALSE(parse_config(description(p), &why));
+  EXPECT_NE(why.find("still_window_s"), std::string::npos) << why;
+}
+
 TEST(Config, RefusesJointsOutOfAxisOrder)
 {
   std::string why;
@@ -125,6 +134,15 @@ TEST(StopInference, StopsWhenEveryOtherReadingIsMissing)
   EXPECT_FALSE(t.feed(at(0.1), at(0.1), 0.002));
   EXPECT_FALSE(t.feed(at(0.12), std::nullopt, 0.002));
   EXPECT_FALSE(t.feed(at(0.12), at(0.1), 0.002));
+}
+
+TEST(StopInference, StopsWhenTheArmLagsTheHeldCommand)
+{
+  // JTC holds the reading it had at the cancel; the arm, behind, reads something else after.
+  StopInference s;
+  EXPECT_FALSE(s.feed(at(0.10), at(0.09), 0.002));
+  EXPECT_FALSE(s.feed(at(0.10), at(0.10), 0.002));  // echoes once
+  EXPECT_TRUE(s.feed(at(0.10), at(0.103), 0.002));  // the command holds; the arm is past it
 }
 
 TEST(StopInference, DoesNotStopAnArmThatIsStill)

@@ -438,6 +438,70 @@ TEST_F(CobottaSystemTest, AnArmThatMovedWhileCheckingDoesNotEnter)
   EXPECT_EQ(fake.count("slvChangeMode"), entries);
 }
 
+TEST_F(CobottaSystemTest, AnInvalidResumeReplacesTheEarlierOne)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(20), return_type::OK);
+  const double here = joint1();
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(
+      state_of("joint_" + std::to_string(j) + "/position"));
+  }
+  (void)command("arm/resume_request").set_value(1.0);  // A, valid; the command stays
+  ASSERT_EQ(run(2), return_type::OK);
+  (void)command("arm/resume_start_2").set_value(std::numeric_limits<double>::quiet_NaN());
+  (void)command("arm/resume_request").set_value(2.0);  // B, not valid
+  ASSERT_EQ(run(2), return_type::OK);
+  const auto entries = fake.count("slvChangeMode");
+  ASSERT_EQ(run(30, [&](int i) {set_joint1(here + 0.0005 * (i + 1));}), return_type::OK);
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(fake.count("slvChangeMode"), entries);
+}
+
+TEST_F(CobottaSystemTest, ARefusedResumeIsUsedUp)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(20), return_type::OK);
+  const double here = joint1();
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(
+      state_of("joint_" + std::to_string(j) + "/position"));
+  }
+  fake.motors_on = false;
+  (void)command("arm/resume_request").set_value(1.0);
+  ASSERT_EQ(run(5, [&](int i) {set_joint1(here + 0.0005 * (i + 1));}), return_type::OK);
+  EXPECT_GE(fake.count("SysState"), 2u);
+  // Turned on at the pendant while the resume would still be valid: no new resume, no entry.
+  fake.motors_on = true;
+  const auto entries = fake.count("slvChangeMode");
+  ASSERT_EQ(run(40, [&](int) {set_joint1(here + 0.003);}), return_type::OK);
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(fake.count("slvChangeMode"), entries);
+}
+
+TEST_F(CobottaSystemTest, AFailedActivationGivesTheArmBack)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  fake.fail_recv_format = true;
+  EXPECT_FALSE(activate());
+  fake.fail_recv_format = false;
+  EXPECT_EQ(fake.count("TakeArm"), 1u);
+  EXPECT_EQ(fake.count("GiveArm"), 1u);
+}
+
+TEST_F(CobottaSystemTest, AJointAnswerOfTheWrongTypeIsRefused)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  fake.bool_cur_jnt = true;
+  EXPECT_FALSE(activate());
+  fake.bool_cur_jnt = false;
+  EXPECT_EQ(fake.count("slvChangeMode"), 0u);
+}
+
 TEST_F(CobottaSystemTest, ANotWholeResumeCounterIsNoRequest)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

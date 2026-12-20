@@ -189,12 +189,18 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close)
           return refuse_take_arm ? fail() : ok();
         }
         if (c == "GiveArm") {return fail_give_arm ? fail() : ok();}
+        if (c == "slvRecvFormat" && fail_recv_format) {return fail();}
         if (c == "slvSendFormat" || c == "slvRecvFormat") {return ok();}
         if (c == "CurJnt") {
           auto j = joints_deg();
           std::vector<double> v(j.begin(), j.end());
           if (nan_in_cur_jnt) {v[2] = std::numeric_limits<double>::quiet_NaN();}
-          return ok({bcap::r8_array(v)});
+          bcap::Value answer = bcap::r8_array(v);
+          if (bool_cur_jnt) {
+            answer.vt = bcap::kBool;
+            for (double & x : answer.numbers) {x = 1.0;}
+          }
+          return ok({answer});
         }
         if (c == "slvChangeMode") {
           auto mode = request.values.size() >= 3 ? bcap::numbers_of(request.values[2]) : std::nullopt;
