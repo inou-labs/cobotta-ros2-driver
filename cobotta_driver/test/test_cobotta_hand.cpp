@@ -481,6 +481,52 @@ TEST_F(CobottaHandTest, ASecondRequestWhileOneRunsIsBusyAndNotSent)
   EXPECT_EQ(fake.count("HandMoveH"), 0u);
 }
 
+TEST_F(CobottaHandTest, ATimedOutRequestIsToldToStop)
+{
+  fake.hand_full_speed_mm_s = 5.0;  // 29.91 -> 0: about 6 s
+  ASSERT_EQ(init({{"hand_motion_timeout_ms", "800"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  EXPECT_EQ(request(kMove, 0.0, 47.0), code(HandResult::kTimedOut));
+  EXPECT_GE(fake.count("HandStop"), 1u);
+  EXPECT_EQ(get("status"), 2.0);  // still BLOCKED
+}
+
+TEST_F(CobottaHandTest, TheAnswerNumberNeverGoesBack)
+{
+  fake.hand_full_speed_mm_s = 10.0;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  set("request_kind", kMove);
+  set("request_width_mm", 10.0);
+  set("request_speed_mm_s", 47.0);
+  set("request_seq", 1.0);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  set("request_seq", 2.0);  // a second writer while the first runs
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == 2.0;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kBusy));
+  ASSERT_TRUE(cycle_until([&] {return !fake.hand_moving();}, 5000ms));
+  EXPECT_FALSE(cycle_until([&] {return get("request_done") != 2.0;}, 600ms));
+  EXPECT_EQ(get("request_result"), code(HandResult::kBusy));
+}
+
+TEST_F(CobottaHandTest, ASlowDriftTakesReadyAway)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  // 0.03 mm a step, under hand_still_width_mm (0.05) each time, past it together; not busy.
+  double w = get("width_mm");
+  bool lost = false;
+  for (int i = 0; i < 12 && !lost; ++i) {
+    w -= 0.03;
+    fake.set_hand_width_mm(w);
+    lost = cycle_until([&] {return get("status") == 0.0;}, 70ms);
+  }
+  EXPECT_TRUE(lost);
+}
+
 TEST_F(CobottaHandTest, AStopThatDoesNotStopTheFingersIsNotDone)
 {
   fake.hand_full_speed_mm_s = 5.0;  // 29.91 -> 0: about 6 s

@@ -664,6 +664,13 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
   bool stopped = false, timed_out = false;
   auto r = wait_still(Clock::now() + std::chrono::milliseconds(config_.settle_ms), &stopped,
       &timed_out);
+  if (!r && timed_out && link_.is_open() && !faulted_) {
+    // Still moving past its deadline: told to stop (it stays BLOCKED whatever follows).
+    HandResult ignored;
+    if (!command("HandStop", bcap::empty(), &ignored)) {
+      RCLCPP_ERROR(logger_, "HandStop after a timed-out request was not accepted");
+    }
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   if (!r) {
     if (faulted_) {return Outcome{HandResult::kNoAnswer, kNan};}
@@ -695,7 +702,7 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
 
 void CobottaHand::worker_loop()
 {
-  std::optional<Reading> previous_idle, idle_since;
+  std::optional<Reading> idle_since;
   std::unique_lock<std::mutex> lock(mutex_);
   while (running_) {
     wake_.wait_for(lock, std::chrono::milliseconds(config_.poll_ms),
@@ -721,7 +728,6 @@ void CobottaHand::worker_loop()
       lock.unlock();
       stop_now(seq);
       lock.lock();
-      previous_idle.reset();
       idle_since.reset();
       continue;
     }
@@ -734,10 +740,12 @@ void CobottaHand::worker_loop()
       const Outcome o = run(request);
       lock.lock();
       request_running_ = false;
-      done_seq_ = request.seq;
-      done_ = o;
+      // Never back to an older number (a request answered BUSY meanwhile keeps its answer).
+      if (request.seq > done_seq_) {
+        done_seq_ = request.seq;
+        done_ = o;
+      }
       settle_board();
-      previous_idle.reset();
       idle_since.reset();
       continue;
     }
@@ -746,11 +754,12 @@ void CobottaHand::worker_loop()
     auto r = read_hand();
     lock.lock();
     if (!r) {continue;}
-    // Moved, or not read for too long (it may have moved and come back in between).
-    const bool moved = r->moving || (previous_idle &&
-      (std::fabs(r->width_mm - previous_idle->width_mm) > config_.still_width_mm ||
-      r->at - previous_idle->at > max_read_gap()));
+    // Moved: said moving, or the still run started over (a width away from where the run began,
+    // even a little at a time, or not read for too long).
+    const std::optional<Clock::time_point> run_began =
+      idle_since ? std::optional<Clock::time_point>(idle_since->at) : std::nullopt;
     const bool still_now = settled(idle_since, *r);
+    const bool moved = r->moving || (run_began && idle_since->at != *run_began);
     if (status_ == HandStatus::kReady && moved) {
       // Moving without a request of ours (the pendant, say): not known again until two reads
       // say still, and the arm does not enter meanwhile.
@@ -761,7 +770,6 @@ void CobottaHand::worker_loop()
       status_ = HandStatus::kReady;
       settle_board();
     }
-    previous_idle = r;
     // Current only now, after this read has been judged (and the board updated from it).
     board_->hand_fresh_until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
       (r->at + max_read_gap()).time_since_epoch()).count();

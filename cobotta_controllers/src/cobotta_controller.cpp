@@ -217,6 +217,7 @@ CallbackReturn CobottaController::on_activate(const rclcpp_lifecycle::State &)
       }
     };
   outstanding(hand_slot_, kSeq, kDone);
+  hand_in_hardware_ = usable(command_interfaces_[kSeq].get_value()) > usable(state(kDone));
   outstanding(stop_slot_, kStopSeq, kStopDone);
   ++activation_;
   published_once_ = false;
@@ -297,6 +298,10 @@ void CobottaController::take(
       // up on is still running in the hardware).
       refused.code = HandResult::BUSY;
       why = "another one is on its way";
+    } else if ((which == Which::kMove || which == Which::kGrip) && hand_in_hardware_) {
+      // A request written before (by an earlier activation, say) is still running there.
+      refused.code = HandResult::BUSY;
+      why = "the hardware has not answered the previous request yet";
     } else if (which == Which::kResume && hold_slot_.taken) {
       refused.code = HandResult::BUSY;
       why = "a hold is on its way";
@@ -438,6 +443,9 @@ controller_interface::return_type CobottaController::update(
   std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
   if (lock.owns_lock()) {
     // The hand request.
+    // Followed apart from the slots (which a service answer may clear): a hand request the
+    // hardware has not answered yet.
+    hand_in_hardware_ = usable(command_interfaces_[kSeq].get_value()) > usable(state(kDone));
     // Past its deadline and not written: never written late (the responder answers it).
     const auto now = std::chrono::steady_clock::now();
     auto late = [&](const Slot & slot) {return !slot.written && now >= slot.deadline;};

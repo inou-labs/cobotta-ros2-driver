@@ -732,8 +732,13 @@ void CobottaSystem::post_held(Clock::time_point now)
   const bool held_and_still = active_ && !faulted_ && mode_ == Mode::kHeld &&
     this_cycle_reading_.has_value() && still_.still(config_, now);
   if (board_) {
-    board_->arm_held_until_ns = steady_ns() + std::int64_t{config_.call_timeout_ms} * 1000000;
-    board_->arm_held = held_and_still;
+    if (held_and_still) {
+      board_->arm_held_until_ns = steady_ns() + std::int64_t{config_.call_timeout_ms} * 1000000;
+      board_->arm_held = true;
+    } else {
+      // Taken back before anything else; the time limit is renewed only for a held, still arm.
+      board_->arm_held = false;
+    }
   }
   still_held_state_ = held_and_still ? 1.0 : 0.0;
   // A hold is answered by a reading taken after it, with the arm held and still (not by the held
