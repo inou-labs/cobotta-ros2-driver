@@ -103,6 +103,15 @@ TEST_F(CobottaSystemTest, RefusesADescriptionWithoutTheArmGpio)
   EXPECT_EQ(hw->on_init(description(test_params(fake.port()), false)), CallbackReturn::ERROR);
 }
 
+TEST_F(CobottaSystemTest, RefusesADescriptionThatDoesNotSayWhetherThereIsAHand)
+{
+  EXPECT_EQ(init({{"hand", "yes"}}), CallbackReturn::ERROR);
+  auto p = test_params(fake.port());
+  p.erase("hand");
+  hw = std::make_unique<CobottaSystem>();
+  EXPECT_EQ(hw->on_init(description(p)), CallbackReturn::ERROR);
+}
+
 TEST_F(CobottaSystemTest, FollowsTheCommandInSlaveMode)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

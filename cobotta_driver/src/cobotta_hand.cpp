@@ -118,6 +118,7 @@ CallbackReturn CobottaHand::on_configure(const rclcpp_lifecycle::State &)
     std::lock_guard<std::mutex> lock(mutex_);
     settle_board();
   }
+  board_->hand_registered = true;
   std::string why;
   if (!link_.connect(config_.robot_ip, config_.port, config_.connect_timeout_ms, &why)) {
     RCLCPP_ERROR(logger_, "b-CAP %s:%u: %s", config_.robot_ip.c_str(), config_.port, why.c_str());
@@ -221,6 +222,19 @@ void CobottaHand::end_worker()
 CallbackReturn CobottaHand::on_deactivate(const rclcpp_lifecycle::State &)
 {
   end_worker();
+  bool unresolved = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    unresolved = status_ != HandStatus::kReady;
+  }
+  if (unresolved && !faulted_ && link_.is_open()) {
+    // Not known to be still (blocked after a timeout, say): told to stop on the way out. Whether
+    // it stopped is not read; the next start reads it before anything moves.
+    HandResult failure = HandResult::kNone;
+    if (!command("HandStop", bcap::empty(), &failure)) {
+      RCLCPP_WARN(logger_, "HandStop on deactivating was not taken");
+    }
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   if (status_ == HandStatus::kReady) {status_ = HandStatus::kUnknown;}
   if (board_) {board_->hand_unsettled = true;}
@@ -343,9 +357,18 @@ bool CobottaHand::take_stop()
   return stop_pending_.has_value();
 }
 
-bool CobottaHand::still(const Reading & a, const Reading & b) const
+bool CobottaHand::settled(std::optional<Reading> & since, const Reading & r) const
 {
-  return !a.moving && !b.moving && std::fabs(a.width_mm - b.width_mm) <= config_.still_width_mm;
+  if (r.moving) {
+    since.reset();
+    return false;
+  }
+  if (!since || std::fabs(r.width_mm - since->width_mm) > config_.still_width_mm) {
+    since = r;
+    return false;
+  }
+  return r.at - since->at >= std::chrono::milliseconds(config_.still_min_ms) &&
+         r.at > since->at;  // two reads at least
 }
 
 void CobottaHand::publish(const Reading & r)
@@ -384,6 +407,13 @@ std::optional<CobottaHand::Reading> CobottaHand::read_hand()
     return std::nullopt;
   }
   out.width_mm = *width;
+  if (out.width_mm < config_.min_width_mm - config_.width_tolerance_mm ||
+    out.width_mm > config_.max_width_mm + config_.width_tolerance_mm)
+  {
+    // Not a width this hand can have: nothing read from it is believed.
+    lose("HandCurPos answered " + std::to_string(out.width_mm) + " mm, outside the hand's range");
+    return std::nullopt;
+  }
   if (!ask("HandBusyState")) {return std::nullopt;}
   auto busy = one_number(r);
   if (!busy) {
@@ -487,8 +517,7 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
     auto r = read_hand();
     if (!r) {return std::nullopt;}
     const auto now = Clock::now();
-    if (now >= not_before && previous && still(*previous, *r)) {return r;}
-    previous = r;
+    if (settled(previous, *r) && now >= not_before) {return r;}
     if (now > deadline) {
       *timed_out = true;
       return std::nullopt;
@@ -498,6 +527,24 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
 
 void CobottaHand::stop_now(double seq)
 {
+  {
+    // Something may be moving (why else a stop): not known, and the arm kept out, until read
+    // still after it.
+    std::lock_guard<std::mutex> lock(mutex_);
+    request_running_ = true;
+    if (status_ == HandStatus::kReady) {status_ = HandStatus::kUnknown;}
+    settle_board();
+  }
+  struct Done
+  {
+    CobottaHand * self;
+    ~Done()
+    {
+      std::lock_guard<std::mutex> lock(self->mutex_);
+      self->request_running_ = false;
+      self->settle_board();
+    }
+  } done{this};
   stop_unanswered_ = seq;
   HandResult failure = HandResult::kNone;
   if (!command("HandStop", bcap::empty(), &failure)) {
@@ -598,7 +645,7 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
 
 void CobottaHand::worker_loop()
 {
-  std::optional<Reading> previous_idle;
+  std::optional<Reading> previous_idle, idle_since;
   std::unique_lock<std::mutex> lock(mutex_);
   while (running_) {
     wake_.wait_for(lock, std::chrono::milliseconds(config_.poll_ms),
@@ -612,6 +659,7 @@ void CobottaHand::worker_loop()
       stop_now(seq);
       lock.lock();
       previous_idle.reset();
+      idle_since.reset();
       continue;
     }
     if (pending_) {
@@ -627,6 +675,7 @@ void CobottaHand::worker_loop()
       done_ = o;
       settle_board();
       previous_idle.reset();
+      idle_since.reset();
       continue;
     }
     // Idle: read, and once two reads say still, the hand is known (design §5).
@@ -634,15 +683,16 @@ void CobottaHand::worker_loop()
     auto r = read_hand();
     lock.lock();
     if (!r) {continue;}
-    if (status_ == HandStatus::kReady && (r->moving || (previous_idle &&
-      std::fabs(r->width_mm - previous_idle->width_mm) > config_.still_width_mm)))
-    {
+    const bool moved = r->moving || (previous_idle &&
+      std::fabs(r->width_mm - previous_idle->width_mm) > config_.still_width_mm);
+    const bool still_now = settled(idle_since, *r);
+    if (status_ == HandStatus::kReady && moved) {
       // Moving without a request of ours (the pendant, say): not known again until two reads
       // say still, and the arm does not enter meanwhile.
       RCLCPP_WARN(logger_, "The hand moved without a request: not ready until it is still");
       status_ = HandStatus::kUnknown;
       settle_board();
-    } else if (status_ == HandStatus::kUnknown && previous_idle && still(*previous_idle, *r)) {
+    } else if (status_ == HandStatus::kUnknown && still_now) {
       status_ = HandStatus::kReady;
       settle_board();
     }

@@ -98,6 +98,11 @@ private:
   double resume_request_ = 0.0;
   Joints resume_start_rad_{};
   double held_state_ = 1.0;
+  double hold_done_state_ = 0.0;  // the hold_request answered by a fresh reading while held
+  std::optional<double> hold_pending_;  // a hold_request taken, not yet answered
+  bool active_ = false;  // activated, and not deactivating
+  // The hand may start only while this arm is active, held, not faulted and read still.
+  void post_held(Clock::time_point now);
   double faulted_state_ = 0.0;
   double hold_request_seen_ = 0.0;
   double resume_request_seen_ = 0.0;

@@ -27,6 +27,8 @@ public:
   std::atomic<bool> arm_present{false};
   std::atomic<bool> arm_held{false};
   std::atomic<bool> hand_unsettled{false};
+  // A hand component has configured for this COBOTTA (it never unregisters).
+  std::atomic<bool> hand_registered{false};
 
   void fault_hand(const std::string & why);
   bool hand_faulted() const {return hand_faulted_;}

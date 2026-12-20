@@ -55,7 +55,7 @@ def urdf(port):
     common = {'robot_ip': '127.0.0.1', 'port': str(port), 'robot_type_name': 'CVR038A1-NV6-NN',
               'call_timeout_ms': '100'}
     arm = dict(common, max_step_rad='0.02', read_wait_ms='6', still_window_s='0.1',
-               still_max_gap_s='0.05', resume_timeout_s='2.0')
+               still_max_gap_s='0.05', resume_timeout_s='2.0', hand='true')
     hand = dict(common, command_timeout_ms='200', hand_min_width_mm='0',
                 hand_max_width_mm='29.91', hand_max_speed_mm_s='47',
                 hand_speed_at_full_mm_s='47', hand_max_force_n='10',
@@ -73,7 +73,8 @@ def urdf(port):
     arm_gpio = ('<gpio name="arm"><command_interface name="hold_request"/>'
                 '<command_interface name="resume_request"/>'
                 + ''.join(f'<command_interface name="resume_start_{i}"/>' for i in range(1, 7))
-                + '<state_interface name="held"/><state_interface name="faulted"/></gpio>')
+                + '<state_interface name="held"/><state_interface name="faulted"/>'
+                '<state_interface name="hold_done"/></gpio>')
     hand_gpio = ('<gpio name="hand">'
                  + ''.join(f'<command_interface name="{c}"/>' for c in HAND_COMMANDS)
                  + ''.join(f'<state_interface name="{s}"/>' for s in HAND_STATES) + '</gpio>')
@@ -221,6 +222,7 @@ class TestControllerWithFake(unittest.TestCase):
         # 1. Held (the first activation may or may not have entered slave mode).
         held = self.call(self.hold, ArmHold.Request())
         self.assertTrue(held.held, held.message)
+        self.spin_for(0.5)
 
         # 2. The hand while the arm is held.
         r = self.hand_move(20.0, 20.0).result
@@ -259,6 +261,8 @@ class TestControllerWithFake(unittest.TestCase):
 
         # 4. The trajectory ended: held again, and the hand moves.
         self.wait_for('held again', lambda: self.hand and self.hand.arm_held, 5.0)
+        # The hand moves only once the held arm has also been read still (still_window_s).
+        self.spin_for(0.5)
         r = self.hand_move(25.0, 20.0).result
         self.assertEqual(r.code, HandResult.DONE, r.meaning)
         r = self.call(self.stop, HandStop.Request()).result

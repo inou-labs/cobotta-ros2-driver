@@ -26,6 +26,7 @@ inline ParamMap test_params(int port)
     {"still_tolerance_rad", "0.002"},
     {"still_max_gap_s", "0.05"},
     {"resume_timeout_s", "1.0"},
+    {"hand", "false"},
   };
 }
 
@@ -58,7 +59,8 @@ inline hardware_interface::HardwareInfo description(
     for (int i = 1; i <= 6; ++i) {
       urdf += "<command_interface name=\"resume_start_" + std::to_string(i) + "\"/>";
     }
-    urdf += "<state_interface name=\"held\"/><state_interface name=\"faulted\"/></gpio>";
+    urdf += "<state_interface name=\"held\"/><state_interface name=\"faulted\"/>"
+      "<state_interface name=\"hold_done\"/></gpio>";
   }
   urdf += "</ros2_control></robot>";
   return hardware_interface::parse_control_resources_from_urdf(urdf).at(0);

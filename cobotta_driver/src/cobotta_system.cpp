@@ -196,6 +196,7 @@ std::vector<hardware_interface::StateInterface> CobottaSystem::export_state_inte
   }
   out.emplace_back(kGpio, "held", &held_state_);
   out.emplace_back(kGpio, "faulted", &faulted_state_);
+  out.emplace_back(kGpio, "hold_done", &hold_done_state_);
   return out;
 }
 
@@ -267,7 +268,7 @@ CallbackReturn CobottaSystem::on_configure(const rclcpp_lifecycle::State &)
              config_.robot_type_name + "\". Not driving it.");
   }
   board_ = board_for(config_.robot_ip, config_.port);
-  board_->arm_held = mode_ == Mode::kHeld;
+  board_->arm_held = false;  // not before it is active, held and read still
   board_->arm_present = true;
   RCLCPP_INFO(logger_, "Connected: %s", config_.robot_type_name.c_str());
   return CallbackReturn::SUCCESS;
@@ -367,6 +368,7 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
   activated_before_ = true;
   held_command_rad_ = *reading;
   command_at_grant_rad_ = *reading;
+  active_ = true;
   if (!enter_now) {
     become(Mode::kHeld);
     RCLCPP_INFO(logger_, "Activated again: held until the supervisor resumes");
@@ -402,6 +404,8 @@ bool CobottaSystem::finish_in_flight_blocking(std::string * why)
 
 CallbackReturn CobottaSystem::on_deactivate(const rclcpp_lifecycle::State &)
 {
+  active_ = false;
+  if (board_) {board_->arm_held = false;}
   // Any failure on the way out is a fault like one in the cycle: latched, and this instance is
   // not configured or activated again (whether the arm left slave mode is not known).
   if (!faulted_ && link_.is_open()) {
@@ -466,7 +470,8 @@ void CobottaSystem::become(Mode mode)
   mode_ = mode;
   sent_for_mode_ = false;
   // The hand may move only while the arm is held and nothing toward entering has started.
-  if (board_) {board_->arm_held = mode == Mode::kHeld && !faulted_;}
+  // Never true here: post_held() says so once a fresh reading finds the held arm still.
+  if (board_ && mode != Mode::kHeld) {board_->arm_held = false;}
   // 1 only where slave mode is known to be off: not while leaving or entering is in flight.
   held_state_ = mode == Mode::kHeld || mode == Mode::kCheckMotor || mode == Mode::kCheckErrors ||
     mode == Mode::kCheckPosition ? 1.0 : 0.0;
@@ -663,6 +668,7 @@ void CobottaSystem::take_gpio_requests()
     hold_request_seen_ = hold_request_;
     resume_request_seen_ = resume_request_;
     hold_wanted_ = true;
+    if (std::isfinite(hold_request_)) {hold_pending_ = hold_request_;}
     grant_.drop();
     return;
   }
@@ -689,11 +695,24 @@ void CobottaSystem::take_gpio_requests()
 
 bool CobottaSystem::hand_lets_enter()
 {
-  if (!board_) {return true;}
+  if (!board_) {return !config_.with_hand;}
   // Said first, then looked (the hand does the same the other way round; seq_cst atomics): the
   // hand cannot start a move while this goes on to enter.
   board_->arm_held = false;
+  if (config_.with_hand && !board_->hand_registered) {return false;}  // not configured yet
   return !board_->hand_unsettled;
+}
+
+void CobottaSystem::post_held(Clock::time_point now)
+{
+  const bool held_and_still = active_ && !faulted_ && mode_ == Mode::kHeld &&
+    this_cycle_reading_.has_value() && still_.still(config_, now);
+  if (board_) {board_->arm_held = held_and_still;}
+  // A hold is answered by a fresh reading while held (not by the held flag alone).
+  if (hold_pending_ && !faulted_ && mode_ == Mode::kHeld && this_cycle_reading_) {
+    hold_done_state_ = *hold_pending_;
+    hold_pending_.reset();
+  }
 }
 
 bool CobottaSystem::command_new_since_resume(const Joints & command) const
@@ -791,7 +810,6 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
         // position is read again just before entering.
         still_at_rad_ = *this_cycle_reading_;
         if (!hand_lets_enter()) {
-          board_->arm_held = true;
           break;  // the grant is kept: entering is tried again once the hand is settled
         }
         become(Mode::kCheckMotor);
@@ -858,6 +876,7 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
   {
     become(Mode::kHeld);
   }
+  post_held(now);
   return faulted_ ? return_type::ERROR : return_type::OK;
 }
 

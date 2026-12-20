@@ -57,6 +57,9 @@ private:
     bool taken = false;
     bool written = false;
     bool answered = false;
+    // The service gave up waiting: kept until the hardware answers it, so its answer is not
+    // taken for a later request's, and no new request goes out meanwhile (a stop still does).
+    bool abandoned = false;
     std::uint64_t activation = 0;
     double seq = 0.0;
     // hand: kind 1 move, 2 grip; arm: 1 hold, 2 resume
@@ -72,7 +75,8 @@ private:
   bool ask_arm(int kind, const std::array<double, 6> & start_rad, std::string * why);
   // Waits for `slot` to be answered; resets it. false: timed out or deactivated.
   bool wait(Slot & slot, std::uint64_t activation, std::chrono::milliseconds timeout,
-    std::unique_lock<std::mutex> & lock, cobotta_msgs::msg::HandResult * result);
+    std::unique_lock<std::mutex> & lock, cobotta_msgs::msg::HandResult * result,
+    bool keep_until_answered);
   double state(std::size_t index) const;
 
   std::string arm_, hand_;  // the GPIO names

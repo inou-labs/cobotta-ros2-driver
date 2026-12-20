@@ -40,7 +40,7 @@ enum Command : std::size_t
 };
 enum State : std::size_t
 {
-  kHeld, kArmFaulted, kDone, kResult, kResultWidth, kStopDone, kStopResult, kWidthMm, kMoving,
+  kHeld, kArmFaulted, kHoldDone, kDone, kResult, kResultWidth, kStopDone, kStopResult, kWidthMm, kMoving,
   kStatus, kHandFaulted, kReadingSeq,
 };
 
@@ -104,7 +104,7 @@ InterfaceConfiguration CobottaController::command_interface_configuration() cons
 InterfaceConfiguration CobottaController::state_interface_configuration() const
 {
   InterfaceConfiguration c{interface_configuration_type::INDIVIDUAL, {}};
-  c.names = {arm_ + "/held", arm_ + "/faulted"};
+  c.names = {arm_ + "/held", arm_ + "/faulted", arm_ + "/hold_done"};
   for (const char * n : {"request_done", "request_result", "request_width_mm", "stop_done",
       "stop_result", "width_mm", "moving", "status", "faulted", "reading_seq"})
   {
@@ -228,13 +228,19 @@ double CobottaController::state(std::size_t index) const
 
 bool CobottaController::wait(
   Slot & slot, std::uint64_t activation, std::chrono::milliseconds timeout,
-  std::unique_lock<std::mutex> & lock, HandResult * result)
+  std::unique_lock<std::mutex> & lock, HandResult * result, bool keep_until_answered)
 {
   auto mine = [&] {return slot.taken && slot.activation == activation;};
   answered_.wait_for(lock, timeout, [&] {return !mine() || slot.answered;});
   const bool answered = mine() && slot.answered;
   if (answered && result) {*result = slot.result;}
-  if (mine()) {slot = Slot{};}
+  if (mine()) {
+    if (!answered && keep_until_answered && slot.written) {
+      slot.abandoned = true;
+    } else {
+      slot = Slot{};
+    }
+  }
   return answered;
 }
 
@@ -259,7 +265,7 @@ HandResult CobottaController::ask_hand(int kind, double a, double b)
     hand_slot_.a = a;
     hand_slot_.b = b;
     const double seq = hand_slot_.seq;
-    if (!wait(hand_slot_, activation_, answer_timeout_, lock, &out)) {
+    if (!wait(hand_slot_, activation_, answer_timeout_, lock, &out, true)) {
       out.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
       out.width_mm = kNan;
     }
@@ -286,7 +292,7 @@ HandResult CobottaController::ask_stop()
     stop_slot_.activation = activation_;
     stop_slot_.seq = next_stop_;
     next_stop_ += 1.0;
-    if (!wait(stop_slot_, activation_, answer_timeout_, lock, &out)) {
+    if (!wait(stop_slot_, activation_, answer_timeout_, lock, &out, true)) {
       out.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
       out.width_mm = kNan;
     }
@@ -329,7 +335,7 @@ bool CobottaController::ask_arm(
   }
   HandResult result;
   const bool answered = wait(arm_slot_, activation_, kind == 1 ? hold_timeout_ : answer_timeout_,
-      lock, &result);
+      lock, &result, false);
   // Answered by a deactivation is not done.
   if (!answered || result.code != HandResult::DONE) {
     *why = kind == 1 ? "the arm did not say it is held in time" : "not written in time";
@@ -364,6 +370,7 @@ controller_interface::return_type CobottaController::update(
         hand_slot_.result.width_mm = state(kResultWidth);
         hand_slot_.answered = true;
         notify = true;
+        if (hand_slot_.abandoned) {hand_slot_ = Slot{};}
       }
     }
     // The stop.
@@ -377,6 +384,7 @@ controller_interface::return_type CobottaController::update(
         stop_slot_.result.width_mm = state(kWidthMm);
         stop_slot_.answered = true;
         notify = true;
+        if (stop_slot_.abandoned) {stop_slot_ = Slot{};}
       }
     }
     // The arm's hold or resume.
@@ -397,7 +405,9 @@ controller_interface::return_type CobottaController::update(
           ok = put(command_interfaces_[kHoldRequest], arm_slot_.seq);
         }
         arm_slot_.written = ok;
-      } else if (arm_slot_.kind == 1 && state(kHeld) == 1.0) {
+      } else if (arm_slot_.kind == 1 && state(kHoldDone) == arm_slot_.seq &&
+        state(kHeld) == 1.0 && state(kArmFaulted) == 0.0)
+      {
         arm_slot_.answered = true;
         arm_slot_.result.code = HandResult::DONE;
         notify = true;

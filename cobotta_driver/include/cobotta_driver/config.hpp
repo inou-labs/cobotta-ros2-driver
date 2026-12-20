@@ -32,6 +32,10 @@ struct DriverConfig
 
   // What the controller is asked to say it is (GetRobotTypeName). Required.
   std::string robot_type_name;
+  // Whether this COBOTTA's hand is driven too (a CobottaHand component). Required: with a hand,
+  // the arm does not enter slave mode until the hand has configured and been read still, in
+  // whatever order the components come up.
+  bool with_hand = false;
   std::string provider = "CaoProv.DENSO.VRC";
   std::string machine = "localhost";
   std::string option;
@@ -77,7 +81,10 @@ struct HandConfig
   // The grip speed set on the pendant (no command sets or reads it). Unset: grips are refused.
   double grip_speed_on_pendant_mm_s = 0.0;
   double width_tolerance_mm = 0.0;  // "at the width asked for", and "closed to the end"
-  double still_width_mm = 0.05;   // two reads this close, both not busy: still
+  double still_width_mm = 0.05;   // reads this close, none busy, for still_min_ms: still
+  // HandBusyState goes false about 40 ms before the fingers stop (2026-11-02): not busy for this
+  // long, without the width moving, is still.
+  int still_min_ms = 100;
   int settle_ms = 900;            // a command is not judged finished before this
   int poll_ms = 50;               // the gap between the reads that judge stillness
   int motion_timeout_ms = 15000;  // a move or grip not still by then: not known where it is

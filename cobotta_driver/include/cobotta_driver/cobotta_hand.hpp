@@ -134,7 +134,9 @@ private:
   std::optional<Reading> wait_still_reading(
     Clock::time_point not_before, bool * stopped, bool * timed_out);
   void answer_stop(const Outcome & outcome);
-  bool still(const Reading & a, const Reading & b) const;
+  // Still: not busy, and the width within hand_still_width_mm of `since`, for hand_still_min_ms.
+  // `since` is the first read of that run (reset when busy or the width moves).
+  bool settled(std::optional<Reading> & since, const Reading & r) const;
   void publish(const Reading & r);
   void lose(const std::string & why);
   void settle_board();

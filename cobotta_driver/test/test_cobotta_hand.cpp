@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <thread>
@@ -285,6 +286,35 @@ TEST_F(CobottaHandTest, ABusyEndBeforeTheFingersStopIsNotTakenAsArrival)
   EXPECT_NEAR(get("request_width_mm"), 5.0, 0.05);
 }
 
+TEST_F(CobottaHandTest, ASlowMoveWhoseBusyEndsEarlyIsNotDoneBeforeTheFingersStop)
+{
+  // 1 % (0.47 mm/s): two reads 20 ms apart differ by 0.01 mm, inside hand_still_width_mm, while
+  // HandBusyState is already false 40 ms before the fingers stop.
+  fake.hand_busy_ends_early_ms = 40;
+  ASSERT_EQ(init({{"hand_settle_ms", "0"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 29.81);
+  set("request_speed_mm_s", 0.47);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
+  EXPECT_FALSE(fake.hand_moving());  // answered only once the fingers have stopped
+  EXPECT_EQ(get("request_result"), code(HandResult::kDone));
+}
+
+TEST_F(CobottaHandTest, AWidthTheHandCannotHaveFaults)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  fake.set_hand_width_mm(100.0);
+  ASSERT_TRUE(cycle_until([&] {return get("faulted") == 1.0;}));
+  EXPECT_TRUE(board->hand_faulted());
+  EXPECT_TRUE(board->hand_unsettled);
+}
+
 TEST_F(CobottaHandTest, AMoveThatStopsShortIsBlockedAndStaysBlocked)
 {
   fake.hand_object_mm = 12.0;
@@ -445,36 +475,95 @@ TEST_F(CobottaHandTest, ARefusedMoveIsRefusedNotAFault)
   EXPECT_EQ(get("faulted"), 0.0);
 }
 
-// The arm and the hand together, on one fake (two connections).
+// The arm and the hand together, on one fake (two connections). The arm runs its 125 Hz loop
+// on a thread of its own, as the controller manager would.
+class ArmLoop
+{
+public:
+  explicit ArmLoop(CobottaSystem & arm)
+  : arm_(arm), thread_([this] {
+        rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+        rclcpp::Duration period(0, 8000000);
+        while (running_) {
+          if (arm_.read(time, period) != return_type::OK) {result_ = return_type::ERROR;}
+          if (arm_.write(time, period) != return_type::OK) {result_ = return_type::ERROR;}
+          std::this_thread::sleep_for(8ms);
+        }
+      }) {}
+  ~ArmLoop() {running_ = false; thread_.join();}
+  return_type result() const {return result_;}
+
+private:
+  CobottaSystem & arm_;
+  std::atomic<bool> running_{true};
+  std::atomic<return_type> result_{return_type::OK};
+  std::thread thread_;
+};
+
+TEST_F(CobottaHandTest, WithAHandTheArmDoesNotEnterBeforeTheHandIsConfigured)
+{
+  // The arm configured and activated first, the hand not configured at all yet.
+  board->arm_present = false;
+  board->arm_held = false;
+  auto p = test_params(fake.port());
+  p["hand"] = "true";
+  auto arm = std::make_unique<CobottaSystem>();
+  ASSERT_EQ(arm->on_init(description(p)), CallbackReturn::SUCCESS);
+  auto arm_states = arm->export_state_interfaces();
+  auto arm_commands = arm->export_command_interfaces();
+  ASSERT_EQ(arm->on_configure(lifecycle), CallbackReturn::SUCCESS);
+  ASSERT_EQ(arm->on_activate(lifecycle), CallbackReturn::SUCCESS);
+  EXPECT_FALSE(fake.slave());
+  EXPECT_FALSE(arm->in_slave_mode());
+  arm.reset();
+}
+
 TEST_F(CobottaHandTest, TheArmStartsHeldWhileTheHandIsNotKnownAndFaultsWithIt)
 {
   board->arm_present = false;
   board->arm_held = false;
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(hw->on_configure(lifecycle) == CallbackReturn::SUCCESS);
+  auto p = test_params(fake.port());
+  p["hand"] = "true";
   auto arm = std::make_unique<CobottaSystem>();
-  ASSERT_EQ(arm->on_init(description(test_params(fake.port()))), CallbackReturn::SUCCESS);
+  ASSERT_EQ(arm->on_init(description(p)), CallbackReturn::SUCCESS);
   auto arm_states = arm->export_state_interfaces();
   auto arm_commands = arm->export_command_interfaces();
   ASSERT_EQ(arm->on_configure(lifecycle), CallbackReturn::SUCCESS);
   // The hand is configured, not active: not known to be still. The arm does not enter.
   ASSERT_EQ(arm->on_activate(lifecycle), CallbackReturn::SUCCESS);
   EXPECT_FALSE(fake.slave());
-  EXPECT_TRUE(board->arm_held);
-  ASSERT_EQ(hw->on_activate(lifecycle), CallbackReturn::SUCCESS);
-  ASSERT_TRUE(ready());
-  // The hand moves while the arm is held.
-  EXPECT_EQ(request(kMove, 20.0, 20.0), code(HandResult::kDone));
-  // A lost hand answer stops the arm too.
-  fake.swallow("HandMoveH");
-  hw.reset();
-  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
-  ASSERT_TRUE(activate());
-  seq = 0.0;
-  ASSERT_TRUE(ready());
-  EXPECT_EQ(request(kGrip, 5.0), code(HandResult::kNoAnswer));
-  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
-  rclcpp::Duration period(0, 8000000);
-  EXPECT_EQ(arm->read(time, period), return_type::ERROR);
+  EXPECT_FALSE(board->arm_held);  // not before its cycle reads it still
+  {
+    ArmLoop loop(*arm);
+    ASSERT_TRUE(cycle_until([&] {return board->arm_held.load();}));
+    ASSERT_EQ(hw->on_activate(lifecycle), CallbackReturn::SUCCESS);
+    ASSERT_TRUE(ready());
+    // The hand moves while the arm is held.
+    EXPECT_EQ(request(kMove, 20.0, 20.0), code(HandResult::kDone));
+    // A lost hand answer stops the arm too.
+    fake.swallow("HandMoveH");
+    EXPECT_EQ(request(kGrip, 5.0), code(HandResult::kNoAnswer));
+    ASSERT_TRUE(cycle_until([&] {return loop.result() == return_type::ERROR;}, 1000ms));
+  }
+  EXPECT_FALSE(board->arm_held);
+  EXPECT_FALSE(fake.slave());
+  arm.reset();
+}
+
+TEST_F(CobottaHandTest, ADeactivatedArmIsNotHeldForTheHand)
+{
+  board->arm_present = false;
+  board->arm_held = false;
+  auto arm = std::make_unique<CobottaSystem>();
+  ASSERT_EQ(arm->on_init(description(test_params(fake.port()))), CallbackReturn::SUCCESS);
+  auto arm_states = arm->export_state_interfaces();
+  auto arm_commands = arm->export_command_interfaces();
+  ASSERT_EQ(arm->on_configure(lifecycle), CallbackReturn::SUCCESS);
+  EXPECT_FALSE(board->arm_held);  // configured, not active
+  ASSERT_EQ(arm->on_activate(lifecycle), CallbackReturn::SUCCESS);
+  ASSERT_EQ(arm->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  EXPECT_FALSE(board->arm_held);  // held, but not active
   arm.reset();
 }
