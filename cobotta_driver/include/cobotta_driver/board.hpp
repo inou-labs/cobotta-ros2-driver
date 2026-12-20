@@ -26,6 +26,9 @@ class Board
 public:
   std::atomic<bool> arm_present{false};
   std::atomic<bool> arm_held{false};
+  // Until when (steady clock, ns) arm_held counts: the arm's loop renews it every cycle, so a
+  // stalled loop stops vouching for the arm.
+  std::atomic<std::int64_t> arm_held_until_ns{0};
   std::atomic<bool> hand_unsettled{false};
   // A hand component has configured for this COBOTTA (it never unregisters).
   std::atomic<bool> hand_registered{false};

@@ -226,6 +226,21 @@ void CobottaHand::end_worker()
 CallbackReturn CobottaHand::on_deactivate(const rclcpp_lifecycle::State &)
 {
   end_worker();
+  {
+    // What was taken and not started is answered (never started), so whoever waits for it
+    // is not left waiting for a number that will never come.
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (pending_) {
+      done_seq_ = pending_->seq;
+      done_ = Outcome{HandResult::kCancelled, kNan};
+      pending_.reset();
+    }
+    if (stop_pending_) {
+      stop_done_seq_ = *stop_pending_;
+      stop_done_ = Outcome{HandResult::kCancelled, kNan};
+      stop_pending_.reset();
+    }
+  }
   bool unresolved = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -392,10 +407,6 @@ void CobottaHand::publish(const Reading & r)
   width_mm_ = r.width_mm;
   moving_ = r.moving;
   readings_ += 1.0;
-  if (board_) {
-    board_->hand_fresh_until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-      (r.at + max_read_gap()).time_since_epoch()).count();
-  }
 }
 
 std::optional<CobottaHand::Reading> CobottaHand::read_hand()
@@ -628,7 +639,7 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
   // Said first, then the arm looked at (the arm does the same the other way round): the hand does
   // not start while the arm enters slave mode.
   board_->hand_unsettled = true;
-  if (!board_->arm_present || !board_->arm_held) {
+  if (!board_->arm_present || !board_->arm_held || steady_ns() >= board_->arm_held_until_ns) {
     return Outcome{HandResult::kArmNotHeld, kNan};
   }
   HandResult failure = HandResult::kNone;
@@ -715,8 +726,10 @@ void CobottaHand::worker_loop()
     auto r = read_hand();
     lock.lock();
     if (!r) {continue;}
+    // Moved, or not read for too long (it may have moved and come back in between).
     const bool moved = r->moving || (previous_idle &&
-      std::fabs(r->width_mm - previous_idle->width_mm) > config_.still_width_mm);
+      (std::fabs(r->width_mm - previous_idle->width_mm) > config_.still_width_mm ||
+      r->at - previous_idle->at > max_read_gap()));
     const bool still_now = settled(idle_since, *r);
     if (status_ == HandStatus::kReady && moved) {
       // Moving without a request of ours (the pendant, say): not known again until two reads
@@ -729,6 +742,9 @@ void CobottaHand::worker_loop()
       settle_board();
     }
     previous_idle = r;
+    // Current only now, after this read has been judged (and the board updated from it).
+    board_->hand_fresh_until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      (r->at + max_read_gap()).time_since_epoch()).count();
   }
 }
 

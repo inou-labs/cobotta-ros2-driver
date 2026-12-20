@@ -36,6 +36,7 @@ protected:
     // The arm, played here: present and held unless a test says otherwise.
     board->arm_present = true;
     board->arm_held = true;
+    board->arm_held_until_ns = steady_ns() + 600'000'000'000LL;
   }
 
   void TearDown() override
@@ -145,7 +146,8 @@ TEST_F(CobottaHandTest, RefusesToLoadWithoutItsLimits)
     EXPECT_EQ(init({}, {key}), CallbackReturn::ERROR) << key;
   }
   EXPECT_EQ(init({{"hand_min_width_mm", "30"}}), CallbackReturn::ERROR);
-  EXPECT_EQ(init({{"hand_max_force_n", "101"}}), CallbackReturn::ERROR);  // HandMoveH's int32
+  EXPECT_EQ(init({{"hand_max_force_n", "21"}}), CallbackReturn::ERROR);  // the 20 N rating
+  EXPECT_EQ(init({{"hand_max_force_n", "20"}}), CallbackReturn::SUCCESS);
   // Under 80 ms of not-busy is not still (HandBusyState ends about 40 ms early).
   EXPECT_EQ(init({{"hand_still_min_ms", "0"}}), CallbackReturn::ERROR);
   EXPECT_EQ(init({{"hand_still_min_ms", "79"}}), CallbackReturn::ERROR);
@@ -179,6 +181,42 @@ TEST_F(CobottaHandTest, ReadsTooFarApartAreNotAStillRun)
   EXPECT_TRUE(board->hand_unsettled);
   fake.reply_delay_ms = 0;
   EXPECT_TRUE(ready());
+}
+
+TEST_F(CobottaHandTest, AGapInTheReadsTakesReadyAway)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  // The reads slow down past the gap (the hand could have moved and come back unseen).
+  fake.reply_delay_ms = 80;
+  ASSERT_TRUE(cycle_until([&] {return get("status") == 0.0;}, 2000ms));
+  EXPECT_TRUE(board->hand_unsettled);
+  fake.reply_delay_ms = 0;
+  EXPECT_TRUE(ready());
+}
+
+TEST_F(CobottaHandTest, DeactivatingAnswersARequestNotStarted)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  // Written to the interfaces and taken by write(), then deactivated before the worker runs it.
+  board->arm_held = false;  // whatever it would do, it is refused if it starts
+  set("request_kind", kMove);
+  set("request_width_mm", 10.0);
+  set("request_speed_mm_s", 20.0);
+  set("request_seq", 1.0);
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  rclcpp::Duration period(0, 8000000);
+  hw->write(time, period);
+  ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  hw->read(time, period);
+  EXPECT_EQ(get("request_done"), 1.0);  // answered: never left waiting
+  const double result = get("request_result");
+  EXPECT_TRUE(result == code(HandResult::kCancelled) || result == code(HandResult::kArmNotHeld))
+    << result;
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
 }
 
 TEST_F(CobottaHandTest, ReadsTheWidthOnTheControllerHandle)
@@ -269,6 +307,9 @@ TEST_F(CobottaHandTest, DoesNotMoveUnlessTheArmIsHeld)
   board->arm_held = false;
   EXPECT_EQ(request(kMove, 20.0, 20.0), code(HandResult::kArmNotHeld));
   board->arm_held = true;
+  board->arm_held_until_ns = steady_ns() - 1;  // said held, but its loop has stopped renewing it
+  EXPECT_EQ(request(kMove, 20.0, 20.0), code(HandResult::kArmNotHeld));
+  board->arm_held_until_ns = steady_ns() + 600'000'000'000LL;
   board->arm_present = false;  // no arm component to say so
   EXPECT_EQ(request(kGrip, 5.0), code(HandResult::kArmNotHeld));
   EXPECT_EQ(fake.count("HandMoveA"), 0u);

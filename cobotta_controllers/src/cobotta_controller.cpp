@@ -403,9 +403,13 @@ void CobottaController::respond_loop()
         late.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
         late.width_mm = kNan;
         answers.push_back({slot->which, slot->header, late});
-        const bool hand = slot == &hand_slot_ || slot == &stop_slot_;
-        if (hand && slot->written) {
-          // Still running in the hardware: kept until it answers there (update() clears it).
+        // Kept (abandoned) and carried on: a stop or a hold, written or not (it is still wanted
+        // when the loop comes back), and a move or grip already written (still running in the
+        // hardware). A move or grip not yet written is not started late; a resume neither.
+        // (A hold already written needs nothing more: the driver acts on it.)
+        const bool keep = slot == &stop_slot_ || (slot == &hold_slot_ && !slot->written) ||
+          (slot == &hand_slot_ && slot->written);
+        if (keep) {
           slot->abandoned = true;
           slot->header.reset();
         } else {
@@ -466,6 +470,10 @@ controller_interface::return_type CobottaController::update(
     if (hold_slot_.taken && !hold_slot_.answered) {
       if (!hold_slot_.written) {
         hold_slot_.written = put(command_interfaces_[kHoldRequest], hold_slot_.seq);
+        if (hold_slot_.written && hold_slot_.abandoned) {
+          // Nobody waits for its answer any more: written is all it still needed.
+          hold_slot_ = Slot{};
+        }
         if (resume_slot_.taken && !resume_slot_.written && !resume_slot_.answered) {
           resume_slot_.answered = true;
           resume_slot_.result.code = HandResult::CANCELLED;
