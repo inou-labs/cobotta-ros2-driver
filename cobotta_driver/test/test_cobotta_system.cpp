@@ -103,6 +103,15 @@ TEST_F(CobottaSystemTest, RefusesADescriptionWithoutTheArmGpio)
   EXPECT_EQ(hw->on_init(description(test_params(fake.port()), false)), CallbackReturn::ERROR);
 }
 
+TEST_F(CobottaSystemTest, RefusesADescriptionThatDoesNotSayWhetherThereIsAHand)
+{
+  EXPECT_EQ(init({{"hand", "yes"}}), CallbackReturn::ERROR);
+  auto p = test_params(fake.port());
+  p.erase("hand");
+  hw = std::make_unique<CobottaSystem>();
+  EXPECT_EQ(hw->on_init(description(p)), CallbackReturn::ERROR);
+}
+
 TEST_F(CobottaSystemTest, FollowsTheCommandInSlaveMode)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
@@ -355,8 +364,17 @@ TEST_F(CobottaSystemTest, HoldsOnRequestAndResumesOnlyForTheGrantedStart)
   ASSERT_TRUE(activate());
   ASSERT_EQ(run(10, [&](int i) {set_joint1(0.004 * i);}), return_type::OK);
   (void)command("arm/hold_request").set_value(1.0);
-  ASSERT_EQ(run(20), return_type::OK);
+  ASSERT_EQ(run(2), return_type::OK);
+  EXPECT_NE(state_of("arm/hold_done"), 1.0);  // not before held and read still after it
+  ASSERT_EQ(run(30), return_type::OK);
   EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(state_of("arm/hold_done"), 1.0);
+  // Another hold while already held: not answered by the reading of the cycle it came in.
+  (void)command("arm/hold_request").set_value(2.0);
+  ASSERT_EQ(run(1), return_type::OK);
+  EXPECT_EQ(state_of("arm/hold_done"), 1.0);
+  ASSERT_EQ(run(10), return_type::OK);
+  EXPECT_EQ(state_of("arm/hold_done"), 2.0);
   const double here = joint1();
   ASSERT_FALSE(std::isnan(here));
   std::array<double, 6> here_all{};
@@ -390,6 +408,69 @@ TEST_F(CobottaSystemTest, HoldsOnRequestAndResumesOnlyForTheGrantedStart)
   EXPECT_GE(fake.count("SysState"), 2u);
   EXPECT_GE(fake.count("GetCurErrorCount"), 2u);
   EXPECT_GT(fake.joints_deg()[0] * kPi / 180.0, here + 0.05);
+}
+
+TEST_F(CobottaSystemTest, DoesNotEnterOnAResumeWhileTheHandIsNotSettled)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(20), return_type::OK);
+  ASSERT_FALSE(hw->in_slave_mode());
+  EXPECT_TRUE(board->arm_held);
+  const double here = joint1();
+  std::array<double, 6> here_all{};
+  for (int j = 0; j < 6; ++j) {here_all[j] = state_of("joint_" + std::to_string(j + 1) + "/position");}
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(here_all[j - 1]);
+  }
+  const auto entries = fake.count("slvChangeMode");
+  // The hand moves (or is not known): a resume and a new trajectory do not enter.
+  board->hand_unsettled = true;
+  (void)command("arm/resume_request").set_value(1.0);
+  set_joint1(here);
+  ASSERT_EQ(run(60, [&](int i) {set_joint1(here + 0.002 * std::max(0, i - 1));}),
+    return_type::OK);
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(fake.count("slvChangeMode"), entries);
+  EXPECT_TRUE(board->arm_held);
+  // The hand settled: a resume enters.
+  board->hand_unsettled = false;
+  const double now = joint1();
+  set_joint1(now);
+  (void)command("arm/resume_start_1").set_value(now);
+  (void)command("arm/resume_request").set_value(2.0);
+  ASSERT_EQ(run(60, [&](int i) {set_joint1(now + 0.002 * std::max(0, i - 1));}),
+    return_type::OK);
+  EXPECT_TRUE(hw->in_slave_mode());
+  EXPECT_FALSE(board->arm_held);
+}
+
+TEST_F(CobottaSystemTest, DoesNotEnterWhileTheHandsReadsHaveStopped)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  // A hand registered and said settled, but its newest read is old (its reader stalled).
+  board->hand_registered = true;
+  board->hand_unsettled = false;
+  board->hand_fresh_until_ns = steady_ns() - 1;
+  ASSERT_TRUE(activate());
+  EXPECT_FALSE(hw->in_slave_mode());
+  // Reads coming again: it enters on a resume.
+  board->hand_fresh_until_ns = steady_ns() + 60'000'000'000LL;
+  ASSERT_EQ(run(20), return_type::OK);
+  const double here = joint1();
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(
+      state_of("joint_" + std::to_string(j) + "/position"));
+  }
+  (void)command("arm/resume_request").set_value(1.0);
+  set_joint1(here);
+  ASSERT_EQ(run(60, [&](int i) {set_joint1(here + 0.002 * std::max(0, i - 1));}),
+    return_type::OK);
+  EXPECT_TRUE(hw->in_slave_mode());
+  board->hand_registered = false;
 }
 
 TEST_F(CobottaSystemTest, AHoldInTheSameCycleAsAResumeWins)

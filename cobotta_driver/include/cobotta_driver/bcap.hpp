@@ -76,6 +76,8 @@ Value r8(double v);
 Value bstr(const std::string & v);
 Value r8_array(const std::vector<double> & v);
 Value i4_array(const std::vector<std::int32_t> & v);
+Value boolean(bool v);  // VT_BOOL: -1 true, 0 false on the wire
+Value variant_array(const std::vector<Value> & v);  // VT_VARIANT | VT_ARRAY (HandMoveA's arguments)
 
 struct Reply
 {

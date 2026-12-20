@@ -3,6 +3,9 @@
 // It holds eight joint values (degrees), answers the calls cobotta_driver makes, answers slvMove
 // on its own 8 ms clock (synchronous slave mode), and records every command string it is sent,
 // so the tests can see that the driver never sent Motor, ClearError and the rest.
+// The hand: a width (mm) that moves at a constant speed toward where HandMoveA or HandMoveH sent
+// it, stopping at `hand_object_mm` when closing onto it. Each connection is served on its own
+// thread (the arm and the hand connect separately).
 // Passing against it says nothing about the real controller.
 #ifndef FAKE_COBOTTA_HPP_
 #define FAKE_COBOTTA_HPP_
@@ -15,6 +18,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include "cobotta_driver/bcap.hpp"
 
 namespace cobotta_driver
 {
@@ -59,10 +64,32 @@ public:
   std::atomic<double> move_on_sys_state_deg{0.0};
   std::string robot_type_name = "CVR038A1-NV6-NN";
 
+  // The hand.
+  double hand_width_mm() const;
+  void set_hand_width_mm(double w);
+  bool hand_moving() const;
+  // The arguments of the last Controller_Execute of `command` (HandMoveA, HandMoveH, ...).
+  bcap::Value last_args(const std::string & command) const;
+  std::atomic<double> hand_full_speed_mm_s{47.0};  // HandMoveA at 100 %
+  std::atomic<double> hand_grip_speed_mm_s{5.5};   // HandMoveH (the pendant's)
+  // Something between the fingers this wide (mm); below 0: nothing.
+  std::atomic<double> hand_object_mm{-1.0};
+  // HandBusyState goes false this long before the fingers stop (2026-11-02: about 40 ms).
+  std::atomic<int> hand_busy_ends_early_ms{0};
+  std::atomic<bool> refuse_hand{false};  // HandMoveA and HandMoveH refused
+  std::atomic<bool> ignore_hand_stop{false};  // HandStop answered, the fingers go on
+  // The fingers move without a command (from the pendant, say).
+  void move_hand_externally(double to_mm, double speed_mm_s);
+  // Every reply to this Controller_Execute command is lost from now on ("" for none). The command
+  // is still carried out (a HandMoveA moves the fingers).
+  void swallow(const std::string & command);
+
 private:
   void serve();
   void session(int fd);
-  std::string answer(const std::string & frame, bool * close);
+  std::string answer(const std::string & frame, bool * close, bool * entered_slave);
+  // The hand at time `t` (mutex_ held).
+  void advance_hand(std::int64_t t);
 
   int listen_fd_ = -1;
   int port_ = 0;
@@ -73,6 +100,12 @@ private:
   std::vector<std::string> commands_;
   std::atomic<bool> slave_{false};
   std::int64_t next_tick_ns_ = 0;
+  std::vector<std::thread> sessions_;
+  std::map<std::string, bcap::Value> last_args_;
+  std::string swallow_command_;
+  double hand_width_mm_ = 29.91;
+  double hand_from_mm_ = 29.91, hand_to_mm_ = 29.91, hand_speed_mm_s_ = 0.0;
+  std::int64_t hand_started_ns_ = 0;
 };
 
 }  // namespace cobotta_driver

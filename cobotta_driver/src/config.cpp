@@ -81,6 +81,13 @@ std::optional<DriverConfig> parse_config(
     return std::nullopt;
   }
   c.robot_type_name = *type;
+  auto hand = text(p, "hand");
+  if (!hand || (*hand != "true" && *hand != "false")) {
+    *why = "parameter \"hand\" must be \"true\" (a CobottaHand drives this COBOTTA's hand) or "
+      "\"false\"";
+    return std::nullopt;
+  }
+  c.with_hand = *hand == "true";
   for (auto [key, field] : {
       std::pair<const char *, std::string *>{"provider", &c.provider},
       {"machine", &c.machine}, {"option", &c.option}, {"robot_name", &c.robot_name}})
@@ -163,6 +170,82 @@ std::optional<DriverConfig> parse_config(
       *why = "joint " + joint.name + ": min_rad must be below max_rad";
       return std::nullopt;
     }
+  }
+  return c;
+}
+
+}  // namespace cobotta_driver
+
+namespace cobotta_driver
+{
+
+std::optional<HandConfig> parse_hand_config(
+  const hardware_interface::HardwareInfo & info, std::string * why)
+{
+  std::string ignored;
+  if (!why) {why = &ignored;}
+  HandConfig c;
+  const auto & p = info.hardware_parameters;
+  auto ip = text(p, "robot_ip");
+  if (!ip || ip->empty()) {*why = "missing parameter \"robot_ip\""; return std::nullopt;}
+  c.robot_ip = *ip;
+  auto type = text(p, "robot_type_name");
+  if (!type || type->empty()) {
+    *why = "missing parameter \"robot_type_name\" (what GetRobotTypeName must answer)";
+    return std::nullopt;
+  }
+  c.robot_type_name = *type;
+  for (auto [key, field] : {
+      std::pair<const char *, std::string *>{"provider", &c.provider},
+      {"machine", &c.machine}, {"option", &c.option}, {"robot_name", &c.robot_name}})
+  {
+    if (auto s = text(p, key)) {*field = *s;}
+  }
+  int port = c.port;
+  if (!whole(p, "port", &port, 1, 65535, why) ||
+    !whole(p, "connect_timeout_ms", &c.connect_timeout_ms, 1, 60000, why) ||
+    !whole(p, "call_timeout_ms", &c.call_timeout_ms, 1, 10000, why) ||
+    !whole(p, "command_timeout_ms", &c.command_timeout_ms, 1, 10000, why) ||
+    !whole(p, "hand_settle_ms", &c.settle_ms, 0, 60000, why) ||
+    !whole(p, "hand_poll_ms", &c.poll_ms, 1, 1000, why) ||
+    // At least 80 ms: HandBusyState went false about 40 ms before the fingers stopped
+    // (2026-11-02); less would take a slow motion's last 40 ms for still.
+    !whole(p, "hand_still_min_ms", &c.still_min_ms, 80, 5000, why) ||
+    !whole(p, "hand_motion_timeout_ms", &c.motion_timeout_ms, 1, 120000, why))
+  {
+    return std::nullopt;
+  }
+  c.port = static_cast<std::uint16_t>(port);
+  // The limits have no defaults: without them, the hand services refuse to load (design §5).
+  if (!number(p, "hand_min_width_mm", &c.min_width_mm, true, why) ||
+    !positive(p, "hand_max_width_mm", &c.max_width_mm, true, why) ||
+    !positive(p, "hand_max_speed_mm_s", &c.max_speed_mm_s, true, why) ||
+    !positive(p, "hand_speed_at_full_mm_s", &c.speed_at_full_mm_s, true, why) ||
+    !positive(p, "hand_max_force_n", &c.max_force_n, true, why) ||
+    !positive(p, "hand_width_tolerance_mm", &c.width_tolerance_mm, true, why) ||
+    !positive(p, "hand_still_width_mm", &c.still_width_mm, false, why) ||
+    // Optional (unset: grips are refused), but when written, a speed.
+    (text(p, "hand_grip_speed_on_pendant_mm_s") &&
+    !positive(p, "hand_grip_speed_on_pendant_mm_s", &c.grip_speed_on_pendant_mm_s, true, why)))
+  {
+    return std::nullopt;
+  }
+  if (c.max_force_n > 20.0) {
+    // COBOTTA's electric gripper is rated 20 N (the cell: "把持力 20 N").
+    *why = "hand_max_force_n must be at most 20 (the gripper's rating)";
+    return std::nullopt;
+  }
+  if (!(c.min_width_mm >= 0.0 && c.min_width_mm < c.max_width_mm)) {
+    *why = "hand_min_width_mm must be at least 0 and below hand_max_width_mm";
+    return std::nullopt;
+  }
+  // Below half the travel (closed and open told apart), and the still width below it.
+  if (!(c.width_tolerance_mm < (c.max_width_mm - c.min_width_mm) / 2.0) ||
+    !(c.still_width_mm < c.width_tolerance_mm))
+  {
+    *why = "hand_width_tolerance_mm must be under half of (hand_max_width_mm - hand_min_width_mm),"
+      " and hand_still_width_mm under it";
+    return std::nullopt;
   }
   return c;
 }

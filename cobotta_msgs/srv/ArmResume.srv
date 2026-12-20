@@ -1,0 +1,6 @@
+# 再開の許可（arm/resume_request を一つ進める）。腕は、この始点から始まる新しい軌道が来たときだけ
+# スレーブモードに入る。許可は軌道の終わりや保持で使い切られる。
+float64[6] start_rad
+---
+bool written                  # 許可を書いた（入ったことではない。入ったかは arm/held で見る）
+string message

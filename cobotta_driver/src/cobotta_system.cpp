@@ -48,6 +48,11 @@ std::optional<double> one_whole(const bcap::Reply & reply, double lowest, double
 
 CobottaSystem::~CobottaSystem()
 {
+  // Gone: the hand of the same COBOTTA must not take this arm for held any more.
+  if (board_) {
+    board_->arm_held = false;
+    board_->arm_present = false;
+  }
   if (connected_ && !faulted_) {
     std::string ignored;
     finish_in_flight_blocking(&ignored);
@@ -196,6 +201,8 @@ std::vector<hardware_interface::StateInterface> CobottaSystem::export_state_inte
   }
   out.emplace_back(kGpio, "held", &held_state_);
   out.emplace_back(kGpio, "faulted", &faulted_state_);
+  out.emplace_back(kGpio, "hold_done", &hold_done_state_);
+  out.emplace_back(kGpio, "still_held", &still_held_state_);
   return out;
 }
 
@@ -266,6 +273,9 @@ CallbackReturn CobottaSystem::on_configure(const rclcpp_lifecycle::State &)
     return fail("The controller says it is \"" + r.values[0].strings[0] + "\", not \"" +
              config_.robot_type_name + "\". Not driving it.");
   }
+  board_ = board_for(config_.robot_ip, config_.port);
+  board_->arm_held = false;  // not before it is active, held and read still
+  board_->arm_present = true;
   RCLCPP_INFO(logger_, "Connected: %s", config_.robot_type_name.c_str());
   return CallbackReturn::SUCCESS;
 }
@@ -281,6 +291,10 @@ CallbackReturn CobottaSystem::on_cleanup(const rclcpp_lifecycle::State &)
     {
       raise_fault("cleaning up: " + why);
     }
+  }
+  if (board_) {
+    board_->arm_present = false;
+    board_->arm_held = false;
   }
   connected_ = false;
   link_.close();
@@ -338,11 +352,16 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
   }
   // Activated again (after a deactivate, which left slave mode): it starts held, and enters
   // only by the resume path, like after any stop. Only the first activation enters directly.
-  const bool enter_now = !activated_before_;
+  // The hand moving, or not yet known to be still: it starts held too (board.hpp).
+  const bool may_enter = !activated_before_ && hand_lets_enter();
   if (!robot_execute("slvSendFormat", bcap::i4(kSendFormatNone), &r, &why) ||
-    !robot_execute("slvRecvFormat", bcap::i4(kRecvFormatJoint), &r, &why) ||
-    (enter_now && !robot_execute("slvChangeMode", bcap::i4(kSlaveModeSyncJoint), &r, &why)))
+    !robot_execute("slvRecvFormat", bcap::i4(kRecvFormatJoint), &r, &why))
   {
+    return refuse(why);
+  }
+  // Looked at again right before entering: the hand may have changed while the formats went out.
+  const bool enter_now = may_enter && hand_lets_enter();
+  if (enter_now && !robot_execute("slvChangeMode", bcap::i4(kSlaveModeSyncJoint), &r, &why)) {
     return refuse(why);
   }
   position_states_rad_ = *reading;
@@ -359,6 +378,7 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
   activated_before_ = true;
   held_command_rad_ = *reading;
   command_at_grant_rad_ = *reading;
+  active_ = true;
   if (!enter_now) {
     become(Mode::kHeld);
     RCLCPP_INFO(logger_, "Activated again: held until the supervisor resumes");
@@ -394,6 +414,9 @@ bool CobottaSystem::finish_in_flight_blocking(std::string * why)
 
 CallbackReturn CobottaSystem::on_deactivate(const rclcpp_lifecycle::State &)
 {
+  active_ = false;
+  still_held_state_ = 0.0;
+  if (board_) {board_->arm_held = false;}
   // Any failure on the way out is a fault like one in the cycle: latched, and this instance is
   // not configured or activated again (whether the arm left slave mode is not known).
   if (!faulted_ && link_.is_open()) {
@@ -430,6 +453,9 @@ CallbackReturn CobottaSystem::on_shutdown(const rclcpp_lifecycle::State & s)
 
 CallbackReturn CobottaSystem::on_error(const rclcpp_lifecycle::State &)
 {
+  active_ = false;
+  still_held_state_ = 0.0;
+  if (board_) {board_->arm_held = false;}
   // The connection is already gone (raise_fault closed it). Nothing more is sent.
   link_.close();
   connected_ = false;
@@ -443,6 +469,8 @@ void CobottaSystem::raise_fault(const std::string & why)
   faulted_ = true;
   faulted_state_ = 1.0;
   held_state_ = 0.0;  // not known
+  still_held_state_ = 0.0;
+  if (board_) {board_->arm_held = false;}
   if (fault_.empty()) {fault_ = why;}
   link_.close();
   in_flight_ = Ask::kNone;
@@ -456,6 +484,12 @@ void CobottaSystem::become(Mode mode)
   if (mode == Mode::kHeld) {grant_.drop();}
   mode_ = mode;
   sent_for_mode_ = false;
+  // The hand may move only while the arm is held and nothing toward entering has started.
+  // Never true here: post_held() says so once a fresh reading finds the held arm still.
+  if (mode != Mode::kHeld) {
+    still_held_state_ = 0.0;
+    if (board_) {board_->arm_held = false;}
+  }
   // 1 only where slave mode is known to be off: not while leaving or entering is in flight.
   held_state_ = mode == Mode::kHeld || mode == Mode::kCheckMotor || mode == Mode::kCheckErrors ||
     mode == Mode::kCheckPosition ? 1.0 : 0.0;
@@ -593,6 +627,11 @@ return_type CobottaSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
 {
   this_cycle_reading_.reset();
   if (faulted_) {return return_type::ERROR;}
+  if (board_ && board_->hand_faulted()) {
+    // design §5: a lost hand answer stops the whole driver, the arm included.
+    raise_fault("the hand lost an answer (" + board_->hand_fault() + ")");
+    return return_type::ERROR;
+  }
   const auto now = Clock::now();
   bool delivered = false;
   if (!link_.in_flight() && mode_ == Mode::kHeld) {send(Ask::kCurJnt);}
@@ -647,6 +686,10 @@ void CobottaSystem::take_gpio_requests()
     hold_request_seen_ = hold_request_;
     resume_request_seen_ = resume_request_;
     hold_wanted_ = true;
+    if (std::isfinite(hold_request_)) {
+      hold_pending_ = hold_request_;
+      hold_taken_at_ = Clock::now();
+    }
     grant_.drop();
     return;
   }
@@ -668,6 +711,46 @@ void CobottaSystem::take_gpio_requests()
     } else {
       RCLCPP_WARN(logger_, "A resume without a finite start: ignored");
     }
+  }
+}
+
+bool CobottaSystem::hand_lets_enter()
+{
+  if (!board_) {return !config_.with_hand;}
+  auto hand_ok = [&] {
+      if (config_.with_hand && !board_->hand_registered) {return false;}  // not configured yet
+      // A registered hand is believed only while its reads keep coming.
+      if (board_->hand_registered && steady_ns() >= board_->hand_fresh_until_ns) {return false;}
+      return !board_->hand_faulted() && !board_->hand_unsettled;
+    };
+  // A hand already busy or not known: refused without touching arm_held (a running hand reads
+  // arm_held to know it may go on).
+  if (!hand_ok()) {return false;}
+  // Said first, then looked again (the hand does the same the other way round; seq_cst
+  // atomics): the hand cannot start a move while this goes on to enter.
+  board_->arm_held = false;
+  return hand_ok();
+}
+
+void CobottaSystem::post_held(Clock::time_point now)
+{
+  const bool held_and_still = active_ && !faulted_ && mode_ == Mode::kHeld &&
+    this_cycle_reading_.has_value() && still_.still(config_, now);
+  if (board_) {
+    if (held_and_still) {
+      board_->arm_held_until_ns = steady_ns() + std::int64_t{config_.call_timeout_ms} * 1000000;
+      board_->arm_held = true;
+    } else {
+      // Taken back before anything else; the time limit is renewed only for a held, still arm.
+      board_->arm_held = false;
+    }
+  }
+  still_held_state_ = held_and_still ? 1.0 : 0.0;
+  // A hold is answered by a reading taken after it, with the arm held and still (not by the held
+  // flag alone, and not by this cycle's reading, which came before the request was seen).
+  if (hold_pending_ && held_and_still && last_reading_at_ > hold_taken_at_) {
+    hold_done_state_ = *hold_pending_;
+    hold_pending_.reset();
   }
 }
 
@@ -765,6 +848,9 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
         // before that move. Where the arm was still is kept: it must still be there when the
         // position is read again just before entering.
         still_at_rad_ = *this_cycle_reading_;
+        if (!hand_lets_enter()) {
+          break;  // the grant is kept: entering is tried again once the hand is settled
+        }
         become(Mode::kCheckMotor);
         break;
       }
@@ -807,7 +893,11 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
     if (mode_ == Mode::kCheckPosition) {ask = Ask::kCurJnt;}
     if (mode_ == Mode::kEntering) {
       // Checked again just before entering: still granted, not expired, the same start.
-      if (grant_.admits(config_, command, now)) {
+      if (!hand_lets_enter()) {
+        RCLCPP_WARN(logger_, "The hand is moving or not known to be still: not entering");
+        grant_.drop();
+        become(Mode::kHeld);
+      } else if (grant_.admits(config_, command, now)) {
         ask = Ask::kEnter;
       } else {
         RCLCPP_WARN(logger_, "The resume expired or the command changed: not entering");
@@ -825,6 +915,7 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
   {
     become(Mode::kHeld);
   }
+  post_held(now);
   return faulted_ ? return_type::ERROR : return_type::OK;
 }
 

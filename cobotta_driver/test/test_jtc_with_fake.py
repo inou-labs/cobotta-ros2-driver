@@ -51,6 +51,7 @@ def urdf(port):
         'robot_ip': '127.0.0.1', 'port': str(port), 'robot_type_name': 'CVR038A1-NV6-NN',
         'max_step_rad': '0.02', 'call_timeout_ms': '100', 'read_wait_ms': '6',
         'still_window_s': '0.1', 'still_max_gap_s': '0.05', 'resume_timeout_s': '2.0',
+        'hand': 'false',
     }
     hw = ''.join(f'<param name="{k}">{v}</param>' for k, v in params.items())
     joints = ''.join(
@@ -61,7 +62,8 @@ def urdf(port):
     gpio = ('<gpio name="arm"><command_interface name="hold_request"/>'
             '<command_interface name="resume_request"/>'
             + ''.join(f'<command_interface name="resume_start_{i}"/>' for i in range(1, 7))
-            + '<state_interface name="held"/><state_interface name="faulted"/></gpio>')
+            + '<state_interface name="held"/><state_interface name="faulted"/>'
+            '<state_interface name="hold_done"/><state_interface name="still_held"/></gpio>')
     return (f'<?xml version="1.0"?><robot name="cobotta">{links}'
             '<ros2_control name="cobotta" type="system"><hardware>'
             f'<plugin>cobotta_driver/CobottaSystem</plugin>{hw}</hardware>{joints}{gpio}'
@@ -93,7 +95,7 @@ CONTROLLERS = f"""
         - interfaces: {GPIO_COMMANDS}
     state_interfaces:
       arm:
-        - interfaces: [held, faulted]
+        - interfaces: [held, faulted, hold_done, still_held]
 """
 
 

@@ -261,6 +261,12 @@ Value i4_array(const std::vector<std::int32_t> & v)
   return x;
 }
 
+Value boolean(bool v) {Value x; x.vt = kBool; x.numbers = {v ? 1.0 : 0.0}; return x;}
+Value variant_array(const std::vector<Value> & v)
+{
+  Value x; x.vt = kVariant; x.array = true; x.variants = v; return x;
+}
+
 std::string encode_request(
   std::uint16_t serial, std::int16_t version, std::int32_t func, const std::vector<Value> & args)
 {

@@ -1,0 +1,3 @@
+# HandStop：今の位置で止める。いつでも受ける（動いている依頼はそのとき STOPPED で終わる）。
+---
+cobotta_msgs/HandResult result

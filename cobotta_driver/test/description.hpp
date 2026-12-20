@@ -26,6 +26,7 @@ inline ParamMap test_params(int port)
     {"still_tolerance_rad", "0.002"},
     {"still_max_gap_s", "0.05"},
     {"resume_timeout_s", "1.0"},
+    {"hand", "false"},
   };
 }
 
@@ -58,9 +59,53 @@ inline hardware_interface::HardwareInfo description(
     for (int i = 1; i <= 6; ++i) {
       urdf += "<command_interface name=\"resume_start_" + std::to_string(i) + "\"/>";
     }
-    urdf += "<state_interface name=\"held\"/><state_interface name=\"faulted\"/></gpio>";
+    urdf += "<state_interface name=\"held\"/><state_interface name=\"faulted\"/>"
+      "<state_interface name=\"hold_done\"/><state_interface name=\"still_held\"/></gpio>";
   }
   urdf += "</ros2_control></robot>";
+  return hardware_interface::parse_control_resources_from_urdf(urdf).at(0);
+}
+
+inline ParamMap hand_params(int port)
+{
+  return {
+    {"robot_ip", "127.0.0.1"},
+    {"port", std::to_string(port)},
+    {"robot_type_name", "CVR038A1-NV6-NN"},
+    {"call_timeout_ms", "100"},
+    {"command_timeout_ms", "200"},
+    {"hand_min_width_mm", "0"},
+    {"hand_max_width_mm", "29.91"},
+    {"hand_max_speed_mm_s", "47"},
+    {"hand_speed_at_full_mm_s", "47"},
+    {"hand_max_force_n", "10"},
+    {"hand_grip_speed_on_pendant_mm_s", "5.5"},
+    {"hand_width_tolerance_mm", "1.5"},
+    {"hand_settle_ms", "100"},
+    {"hand_poll_ms", "20"},
+    {"hand_motion_timeout_ms", "5000"},
+  };
+}
+
+inline hardware_interface::HardwareInfo hand_description(const ParamMap & hardware)
+{
+  std::string urdf = "<?xml version=\"1.0\"?><robot name=\"cobotta\"><link name=\"base_link\"/>"
+    "<ros2_control name=\"cobotta_hand\" type=\"system\"><hardware>"
+    "<plugin>cobotta_driver/CobottaHand</plugin>";
+  for (const auto & [k, v] : hardware) {urdf += "<param name=\"" + k + "\">" + v + "</param>";}
+  urdf += "</hardware><gpio name=\"hand\">";
+  for (const char * c : {"request_seq", "request_kind", "request_width_mm", "request_speed_mm_s",
+      "request_force_n", "stop_seq"})
+  {
+    urdf += std::string("<command_interface name=\"") + c + "\"/>";
+  }
+  for (const char * s : {"request_done", "request_result", "request_width_mm", "stop_done",
+      "stop_result", "width_mm", "moving", "status", "faulted", "reading_seq",
+      "stop_width_mm"})
+  {
+    urdf += std::string("<state_interface name=\"") + s + "\"/>";
+  }
+  urdf += "</gpio></ros2_control></robot>";
   return hardware_interface::parse_control_resources_from_urdf(urdf).at(0);
 }
 

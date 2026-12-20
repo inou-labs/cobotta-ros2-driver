@@ -1,0 +1,10 @@
+<library path="cobotta_controllers">
+  <class name="cobotta_controllers/CobottaController"
+         type="cobotta_controllers::CobottaController"
+         base_class_type="controller_interface::ControllerInterface">
+    <description>
+      ~/hand/move、~/hand/grip、~/hand/stop、~/arm/hold、~/arm/resume のサービスと ~/hand/state の
+      トピックを、cobotta_driver の GPIO（hand と arm）へ中継する。中継だけで、判断はドライバがする。
+    </description>
+  </class>
+</library>

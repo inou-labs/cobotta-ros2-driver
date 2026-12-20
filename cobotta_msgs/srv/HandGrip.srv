@@ -1,0 +1,4 @@
+# HandMoveH：この力で閉じる。速さはペンダントの設定（このドライバからは変えられない）。
+float64 force_n
+---
+cobotta_msgs/HandResult result

@@ -15,12 +15,14 @@
 #define COBOTTA_DRIVER__COBOTTA_SYSTEM_HPP_
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "cobotta_driver/arm_policy.hpp"
 #include "cobotta_driver/bcap_link.hpp"
+#include "cobotta_driver/board.hpp"
 #include "cobotta_driver/config.hpp"
 #include "hardware_interface/system_interface.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -96,11 +98,23 @@ private:
   double resume_request_ = 0.0;
   Joints resume_start_rad_{};
   double held_state_ = 1.0;
+  double hold_done_state_ = 0.0;
+  double still_held_state_ = 0.0;  // 1 while the hand may move (what the board says)  // the hold_request answered by a fresh reading while held
+  std::optional<double> hold_pending_;  // a hold_request taken, not yet answered
+  Clock::time_point hold_taken_at_{};   // answered only by a reading handed out after this
+  bool active_ = false;  // activated, and not deactivating
+  // The hand may start only while this arm is active, held, not faulted and read still.
+  void post_held(Clock::time_point now);
   double faulted_state_ = 0.0;
   double hold_request_seen_ = 0.0;
   double resume_request_seen_ = 0.0;
 
   Mode mode_ = Mode::kHeld;
+  // Shared with this COBOTTA's hand component, if there is one (board.hpp).
+  std::shared_ptr<Board> board_;
+  // Says the arm is about to leave held, then looks at the hand: false when the hand is not
+  // settled (and the arm stays held).
+  bool hand_lets_enter();
   Ask in_flight_ = Ask::kNone;
   bool sent_for_mode_ = false;
   bool hold_wanted_ = false;
