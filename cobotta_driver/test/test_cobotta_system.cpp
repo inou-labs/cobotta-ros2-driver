@@ -369,6 +369,12 @@ TEST_F(CobottaSystemTest, HoldsOnRequestAndResumesOnlyForTheGrantedStart)
   ASSERT_EQ(run(30), return_type::OK);
   EXPECT_FALSE(hw->in_slave_mode());
   EXPECT_EQ(state_of("arm/hold_done"), 1.0);
+  // Another hold while already held: not answered by the reading of the cycle it came in.
+  (void)command("arm/hold_request").set_value(2.0);
+  ASSERT_EQ(run(1), return_type::OK);
+  EXPECT_EQ(state_of("arm/hold_done"), 1.0);
+  ASSERT_EQ(run(10), return_type::OK);
+  EXPECT_EQ(state_of("arm/hold_done"), 2.0);
   const double here = joint1();
   ASSERT_FALSE(std::isnan(here));
   std::array<double, 6> here_all{};
