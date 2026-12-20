@@ -178,6 +178,7 @@ private:
   double width_mm_ = std::numeric_limits<double>::quiet_NaN();
   bool moving_ = false;
   double readings_ = 0.0;  // counts the reads: a new number is a new measurement
+  Clock::time_point last_read_at_{};  // the newest read of any kind (none: the epoch)
   HandStatus status_ = HandStatus::kUnknown;
   bool faulted_ = false;
   std::string fault_;

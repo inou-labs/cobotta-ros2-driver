@@ -236,6 +236,8 @@ void CobottaHand::end_worker()
 CallbackReturn CobottaHand::on_deactivate(const rclcpp_lifecycle::State &)
 {
   end_worker();
+  bool unresolved = false;
+  std::optional<double> stop_asked;
   {
     // What was taken and not started is answered (never started), so whoever waits for it
     // is not left waiting for a number that will never come.
@@ -245,24 +247,25 @@ CallbackReturn CobottaHand::on_deactivate(const rclcpp_lifecycle::State &)
       done_ = Outcome{HandResult::kCancelled, kNan};
       pending_.reset();
     }
-    if (stop_pending_) {
-      stop_done_seq_ = *stop_pending_;
-      stop_done_ = Outcome{HandResult::kCancelled, kNan};
-      stop_pending_.reset();
-    }
-  }
-  bool unresolved = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    unresolved = status_ != HandStatus::kReady;
+    stop_asked = stop_pending_;
+    stop_pending_.reset();
+    unresolved = status_ != HandStatus::kReady || stop_asked.has_value() ||
+      steady_ns() >= board_->hand_fresh_until_ns;
   }
   if (unresolved && !faulted_ && link_.is_open()) {
-    // Not known to be still (blocked after a timeout, say): told to stop on the way out. Whether
-    // it stopped is not read; the next start reads it before anything moves.
+    // Not known to be still (blocked after a timeout, reads stale, or a stop asked): told to stop
+    // on the way out. Whether it stopped is not read; the next start reads it before anything
+    // moves.
     HandResult failure = HandResult::kNone;
     if (!command("HandStop", bcap::empty(), &failure)) {
       RCLCPP_WARN(logger_, "HandStop on deactivating was not taken");
     }
+  }
+  if (stop_asked) {
+    // Sent (if it could be), but not seen to stop: not done.
+    std::lock_guard<std::mutex> lock(mutex_);
+    stop_done_seq_ = *stop_asked;
+    stop_done_ = Outcome{HandResult::kNoAnswer, kNan};
   }
   std::lock_guard<std::mutex> lock(mutex_);
   if (status_ == HandStatus::kReady) {status_ = HandStatus::kUnknown;}
@@ -334,7 +337,9 @@ hardware_interface::return_type CobottaHand::read(const rclcpp::Time &, const rc
   stop_width_state_ = stop_done_.width_mm;
   width_state_ = width_mm_;
   moving_state_ = moving_ ? 1.0 : 0.0;
-  status_state_ = static_cast<double>(status_);
+  // READY only while the reads are current (a stalled reader says nothing).
+  const bool stale = !board_ || steady_ns() >= board_->hand_fresh_until_ns;
+  status_state_ = status_ == HandStatus::kReady && stale ? 0.0 : static_cast<double>(status_);
   faulted_state_ = faulted_ ? 1.0 : 0.0;
   reading_state_ = readings_;
   return faulted_ ? return_type::ERROR : return_type::OK;
@@ -417,6 +422,7 @@ void CobottaHand::publish(const Reading & r)
   width_mm_ = r.width_mm;
   moving_ = r.moving;
   readings_ += 1.0;
+  last_read_at_ = r.at;
 }
 
 std::optional<CobottaHand::Reading> CobottaHand::read_hand()
@@ -646,6 +652,8 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (status_ != HandStatus::kReady) {return Outcome{HandResult::kNotReady, kNan};}
+    // A stop taken before the move is sent: the move is never sent.
+    if (stop_pending_) {return Outcome{HandResult::kCancelled, kNan};}
     if (steady_ns() >= board_->hand_fresh_until_ns) {
       // Not read for too long (the worker stalled): it may have been moved meanwhile.
       status_ = HandStatus::kUnknown;
@@ -750,6 +758,7 @@ void CobottaHand::worker_loop()
       continue;
     }
     // Idle: read, and once two reads say still, the hand is known (design §5).
+    const Clock::time_point read_before = last_read_at_;
     lock.unlock();
     auto r = read_hand();
     lock.lock();
@@ -759,7 +768,8 @@ void CobottaHand::worker_loop()
     const std::optional<Clock::time_point> run_began =
       idle_since ? std::optional<Clock::time_point>(idle_since->at) : std::nullopt;
     const bool still_now = settled(idle_since, *r);
-    const bool moved = r->moving || (run_began && idle_since->at != *run_began);
+    const bool moved = r->moving || (run_began && idle_since->at != *run_began) ||
+      (read_before != Clock::time_point{} && r->at - read_before > max_read_gap());
     if (status_ == HandStatus::kReady && moved) {
       // Moving without a request of ours (the pendant, say): not known again until two reads
       // say still, and the arm does not enter meanwhile.

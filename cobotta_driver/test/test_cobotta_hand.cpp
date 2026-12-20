@@ -190,8 +190,8 @@ TEST_F(CobottaHandTest, AGapInTheReadsTakesReadyAway)
   ASSERT_TRUE(ready());
   // The reads slow down past the gap (the hand could have moved and come back unseen).
   fake.reply_delay_ms = 80;
-  ASSERT_TRUE(cycle_until([&] {return get("status") == 0.0;}, 2000ms));
-  EXPECT_TRUE(board->hand_unsettled);
+  // Taken away inside (not only shown stale): the board says unsettled.
+  EXPECT_TRUE(cycle_until([&] {return board->hand_unsettled.load();}, 2000ms));
   fake.reply_delay_ms = 0;
   EXPECT_TRUE(ready());
 }
@@ -213,6 +213,21 @@ TEST_F(CobottaHandTest, ARequestWrittenWhileInactiveIsAnsweredCancelled)
   EXPECT_EQ(get("request_done"), 1.0);
   EXPECT_EQ(get("request_result"), code(HandResult::kCancelled));
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
+}
+
+TEST_F(CobottaHandTest, DoesNotSayReadyOnStaleReads)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  bool said_unknown = false;
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  for (int i = 0; i < 5 && !said_unknown; ++i) {
+    ASSERT_TRUE(ready());
+    board->hand_fresh_until_ns = steady_ns() - 1;
+    hw->read(time, rclcpp::Duration(0, 8000000));
+    said_unknown = get("status") == 0.0;
+  }
+  EXPECT_TRUE(said_unknown);
 }
 
 TEST_F(CobottaHandTest, DoesNotStartOnAStaleRead)

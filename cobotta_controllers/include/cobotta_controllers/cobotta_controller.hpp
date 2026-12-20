@@ -104,6 +104,7 @@ private:
   std::thread responder_;
   bool responder_running_ = false;  // mutex_
   bool hand_in_hardware_ = false;  // mutex_: a written hand request the hardware has not answered
+  bool stop_in_hardware_ = false;  // mutex_: the same for a stop
 
   rclcpp::Service<cobotta_msgs::srv::HandMove>::SharedPtr move_;
   rclcpp::Service<cobotta_msgs::srv::HandGrip>::SharedPtr grip_;
