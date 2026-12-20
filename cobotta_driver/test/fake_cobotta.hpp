@@ -48,6 +48,12 @@ public:
   std::atomic<bool> swallow_replies{false};  // stops answering (the call stays unanswered)
   std::atomic<bool> close_on_slv_move{false};  // closes the connection instead of answering
   std::atomic<int> reply_delay_ms{0};
+  std::atomic<bool> swallow_take_arm{false};  // TakeArm is done, its answer lost
+  std::atomic<bool> swallow_leave{false};  // slvChangeMode(0) is done, its answer lost
+  std::atomic<bool> fail_leave{false};  // slvChangeMode(0) refused
+  std::atomic<bool> fail_give_arm{false};
+  // The arm moves by this (joint 1, deg) when SysState is read: it moved while being checked.
+  std::atomic<double> move_on_sys_state_deg{0.0};
   std::string robot_type_name = "CVR038A1-NV6-NN";
 
 private:

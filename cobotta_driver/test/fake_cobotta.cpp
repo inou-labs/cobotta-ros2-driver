@@ -169,7 +169,11 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close)
           std::lock_guard<std::mutex> lock(mutex_);
           commands_.push_back(c);
         }
-        if (c == "SysState") {return ok({bcap::i4(motors_on ? 0x4 : 0x0)});}
+        if (c == "SysState") {
+          std::lock_guard<std::mutex> lock(mutex_);
+          joints_deg_[0] += move_on_sys_state_deg;
+          return ok({bcap::i4(motors_on ? 0x4 : 0x0)});
+        }
         if (c == "GetCurErrorCount") {return ok({bcap::i4(errors)});}
         return fail();
       }
@@ -180,8 +184,12 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close)
           commands_.push_back(c);
         }
         if (c == "GetRobotTypeName") {return ok({bcap::bstr(robot_type_name)});}
-        if (c == "TakeArm") {return refuse_take_arm ? fail() : ok();}
-        if (c == "GiveArm" || c == "slvSendFormat" || c == "slvRecvFormat") {return ok();}
+        if (c == "TakeArm") {
+          if (swallow_take_arm) {return "";}
+          return refuse_take_arm ? fail() : ok();
+        }
+        if (c == "GiveArm") {return fail_give_arm ? fail() : ok();}
+        if (c == "slvSendFormat" || c == "slvRecvFormat") {return ok();}
         if (c == "CurJnt") {
           auto j = joints_deg();
           std::vector<double> v(j.begin(), j.end());
@@ -192,8 +200,9 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close)
           auto mode = request.values.size() >= 3 ? bcap::numbers_of(request.values[2]) : std::nullopt;
           if (!mode || mode->size() != 1) {return fail();}
           if ((*mode)[0] == 0) {
+            if (fail_leave) {return fail();}
             slave_ = false;
-            return ok();
+            return swallow_leave ? "" : ok();
           }
           if (!motors_on || errors > 0) {return fail();}
           slave_ = true;

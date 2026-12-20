@@ -51,8 +51,12 @@ bool StopInference::feed(
   const Joints & command, const std::optional<Joints> & reading, double moving_rad)
 {
   if (!reading) {
-    echoed_cycles_ = 0;
-    moved_ = false;
+    // A missed reading neither confirms nor breaks an echo: it holds if the command has not
+    // changed since (JTC still holds the same value).
+    if (!(echoed_cycles_ > 0 && largest_difference(command, echoed_command_) < 1e-9)) {
+      echoed_cycles_ = 0;
+      moved_ = false;
+    }
     return false;
   }
   bool moving = false;
@@ -63,7 +67,11 @@ bool StopInference::feed(
   if (recent_.size() > kMovingCycles) {recent_.pop_front();}
   if (largest_difference(command, *reading) < 1e-9) {
     // Whether the arm was moving when the command began to echo the reading.
-    if (echoed_cycles_ == 0) {moved_ = moving;}
+    if (echoed_cycles_ == 0 || largest_difference(command, echoed_command_) >= 1e-9) {
+      moved_ = moving;
+      echoed_cycles_ = 0;
+      echoed_command_ = command;
+    }
     ++echoed_cycles_;
   } else {
     echoed_cycles_ = 0;

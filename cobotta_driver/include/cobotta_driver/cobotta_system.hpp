@@ -55,7 +55,7 @@ public:
   bool in_slave_mode() const {return mode_ == Mode::kSlave;}
 
 private:
-  enum class Mode { kSlave, kLeaving, kHeld, kCheckMotor, kCheckErrors, kEntering };
+  enum class Mode { kSlave, kLeaving, kHeld, kCheckMotor, kCheckErrors, kCheckPosition, kEntering };
   enum class Ask { kNone, kSlvMove, kCurJnt, kLeave, kMotor, kErrors, kEnter };
 
   // Blocking calls (configure, activate, deactivate, cleanup).
@@ -104,6 +104,8 @@ private:
   bool sent_for_mode_ = false;
   bool hold_wanted_ = false;
   bool first_move_pending_ = false;  // entered; the granted start is not sent yet
+  bool missed_cycle_ = false;  // the call in flight was not answered in the cycle it was asked
+  Joints still_at_rad_{};  // where the arm was found still when a resume began its checks
   bool faulted_ = false;  // latched for the life of this instance
   std::string fault_;
 

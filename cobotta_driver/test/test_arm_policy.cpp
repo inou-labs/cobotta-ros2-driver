@@ -112,6 +112,21 @@ TEST(StopInference, StopsASlowMoveToo)
   EXPECT_TRUE(s.feed(at(0.009), at(0.009), 0.002));
 }
 
+TEST(StopInference, StopsWhenEveryOtherReadingIsMissing)
+{
+  StopInference s;
+  EXPECT_FALSE(s.feed(at(0.1), at(0.09), 0.002));
+  EXPECT_FALSE(s.feed(at(0.1), at(0.1), 0.002));       // echo 1, was moving
+  EXPECT_FALSE(s.feed(at(0.1), std::nullopt, 0.002));  // missed: the echo holds
+  EXPECT_TRUE(s.feed(at(0.1), at(0.1), 0.002));        // echo 2
+  // A command that changed while a reading was missing starts again.
+  StopInference t;
+  EXPECT_FALSE(t.feed(at(0.1), at(0.09), 0.002));
+  EXPECT_FALSE(t.feed(at(0.1), at(0.1), 0.002));
+  EXPECT_FALSE(t.feed(at(0.12), std::nullopt, 0.002));
+  EXPECT_FALSE(t.feed(at(0.12), at(0.1), 0.002));
+}
+
 TEST(StopInference, DoesNotStopAnArmThatIsStill)
 {
   StopInference s;

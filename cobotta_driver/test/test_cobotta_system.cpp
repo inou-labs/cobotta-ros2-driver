@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <array>
 #include <thread>
@@ -196,6 +197,67 @@ TEST_F(CobottaSystemTest, ALateReplyIsNotTaken)
   fake.reply_delay_ms = 0;
 }
 
+TEST_F(CobottaSystemTest, ARefusedLeaveOrGiveArmWhileDeactivatingFaultsAndLatches)
+{
+  for (int which = 0; which < 2; ++which) {
+    fake.fail_leave = which == 0;
+    fake.fail_give_arm = which == 1;
+    ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+    ASSERT_TRUE(activate());
+    ASSERT_EQ(run(5), return_type::OK);
+    EXPECT_EQ(hw->on_deactivate(state), CallbackReturn::ERROR) << which;
+    EXPECT_EQ(state_of("arm/faulted"), 1.0);
+    EXPECT_TRUE(std::isnan(joint1()));
+    EXPECT_NE(hw->on_cleanup(state), CallbackReturn::SUCCESS);
+    EXPECT_EQ(hw->on_configure(state), CallbackReturn::FAILURE);
+  }
+  fake.fail_leave = false;
+  fake.fail_give_arm = false;
+}
+
+TEST_F(CobottaSystemTest, ALostAnswerWhileActivatingFaultsAndLatches)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_EQ(hw->on_configure(state), CallbackReturn::SUCCESS);
+  fake.swallow_take_arm = true;
+  EXPECT_EQ(hw->on_activate(state), CallbackReturn::ERROR);
+  EXPECT_EQ(state_of("arm/faulted"), 1.0);
+  fake.swallow_take_arm = false;
+  hw->on_cleanup(state);
+  EXPECT_EQ(hw->on_configure(state), CallbackReturn::FAILURE);  // not connected again
+  EXPECT_EQ(fake.count("slvChangeMode"), 0u);
+}
+
+TEST_F(CobottaSystemTest, HeldIsOnlySaidOnceLeavingIsConfirmed)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(5), return_type::OK);
+  fake.swallow_leave = true;
+  (void)command("arm/hold_request").set_value(1.0);
+  bool ever_held = false;
+  run(30, [&](int) {ever_held = ever_held || state_of("arm/held") == 1.0;});
+  EXPECT_FALSE(ever_held);
+  EXPECT_EQ(state_of("arm/faulted"), 1.0);  // the leave was never answered
+  fake.swallow_leave = false;
+}
+
+TEST_F(CobottaSystemTest, AReplyThatMissedItsCycleIsNotHandedOut)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(5), return_type::OK);
+  // Answered after the next read() has stopped waiting (8 ms + read_wait_ms 6), well inside
+  // call_timeout_ms: every reply misses its cycle.
+  fake.reply_delay_ms = 15;
+  int handed_out = 0;
+  // The slvMove already in flight when the delay began may still answer in time.
+  ASSERT_EQ(run(20, [&](int i) {handed_out += i >= 2 && !std::isnan(joint1());}),
+    return_type::OK);
+  EXPECT_EQ(handed_out, 0);
+  fake.reply_delay_ms = 0;
+}
+
 TEST_F(CobottaSystemTest, AFailureWhileDeactivatingFaultsAndLatches)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
@@ -351,6 +413,47 @@ TEST_F(CobottaSystemTest, ACommandThatChangesWhileCheckingDoesNotStart)
   EXPECT_FALSE(hw->in_slave_mode());
   EXPECT_EQ(fake.count("slvMove"), moves);
   EXPECT_NEAR(fake.joints_deg()[0] * kPi / 180.0, here, 1e-6);
+}
+
+TEST_F(CobottaSystemTest, AnArmThatMovedWhileCheckingDoesNotEnter)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(20), return_type::OK);
+  const double here = joint1();
+  ASSERT_FALSE(std::isnan(here));
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(
+      state_of("joint_" + std::to_string(j) + "/position"));
+  }
+  fake.move_on_sys_state_deg = 0.5;
+  const auto entries = fake.count("slvChangeMode");
+  const auto motor_reads = fake.count("SysState");
+  (void)command("arm/resume_request").set_value(1.0);
+  ASSERT_EQ(run(30, [&](int i) {set_joint1(here + 0.0005 * (i + 1));}), return_type::OK);
+  fake.move_on_sys_state_deg = 0.0;
+  EXPECT_GT(fake.count("SysState"), motor_reads);
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(fake.count("slvChangeMode"), entries);
+}
+
+TEST_F(CobottaSystemTest, ANotWholeResumeCounterIsNoRequest)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(20), return_type::OK);
+  const double here = joint1();
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(
+      state_of("joint_" + std::to_string(j) + "/position"));
+  }
+  const auto entries = fake.count("slvChangeMode");
+  (void)command("arm/resume_request").set_value(std::numeric_limits<double>::quiet_NaN());
+  ASSERT_EQ(run(30, [&](int i) {set_joint1(here + 0.0005 * (i + 1));}), return_type::OK);
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(fake.count("slvChangeMode"), entries);
 }
 
 TEST_F(CobottaSystemTest, ANotFiniteReadingFaults)

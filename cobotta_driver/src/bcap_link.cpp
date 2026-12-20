@@ -114,7 +114,13 @@ bool BcapLink::call(
   if (!send(func, args, timeout_ms, why)) {return false;}
   const auto until = sent_at_ + std::chrono::milliseconds(timeout_ms);
   switch (poll(until, reply, why)) {
-    case Poll::kReply: return true;
+    case Poll::kReply:
+      // Read after the deadline (the thread was late): the call already counts as lost.
+      if (Clock::now() > until) {
+        poison(why, "the b-CAP reply was taken after " + std::to_string(timeout_ms) + " ms");
+        return false;
+      }
+      return true;
     case Poll::kWaiting:
       poison(why, "no b-CAP reply within " + std::to_string(timeout_ms) + " ms");
       return false;

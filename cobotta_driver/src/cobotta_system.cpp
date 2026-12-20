@@ -267,6 +267,12 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
   bcap::Reply r;
   std::string why;
   auto refuse = [&](const std::string & what) {
+      // An answer lost on the way (the link is gone): whether TakeArm or slvChangeMode took
+      // effect is unknown. A fault, latched, like one in the cycle. A plain refusal otherwise.
+      if (!link_.is_open()) {
+        raise_fault("activating: " + what + ": whether the controller acted on it is unknown");
+        return CallbackReturn::ERROR;
+      }
       RCLCPP_ERROR(logger_, "Not activating: %s", what.c_str());
       return CallbackReturn::FAILURE;
     };
@@ -318,7 +324,12 @@ bool CobottaSystem::finish_in_flight_blocking(std::string * why)
   const auto until = link_.sent_at() + std::chrono::milliseconds(config_.call_timeout_ms);
   const auto got = link_.poll(until, &r, why);
   in_flight_ = Ask::kNone;
-  if (got == BcapLink::Poll::kReply) {return true;}
+  if (got == BcapLink::Poll::kReply && Clock::now() <= until) {
+    if (!bcap::failed(r.hresult)) {return true;}
+    *why = "it was refused: " + bcap::hresult_text(r.hresult);
+    return false;
+  }
+  if (got == BcapLink::Poll::kReply) {*why = "the reply came after call_timeout_ms";}
   if (got == BcapLink::Poll::kWaiting) {*why = "no reply within call_timeout_ms";}
   link_.close();
   return false;
@@ -332,11 +343,10 @@ CallbackReturn CobottaSystem::on_deactivate(const rclcpp_lifecycle::State &)
     bcap::Reply r;
     std::string why;
     if (!finish_in_flight_blocking(&why)) {
-      raise_fault("deactivating: the call in flight was not answered (" + why +
-        "): whether it reached the arm is unknown");
+      raise_fault("deactivating: the call in flight failed (" + why + ")");
     }
     if (!faulted_ && mode_ != Mode::kHeld && mode_ != Mode::kCheckMotor &&
-      mode_ != Mode::kCheckErrors)
+      mode_ != Mode::kCheckErrors && mode_ != Mode::kCheckPosition)
     {
       if (!robot_execute("slvChangeMode", bcap::i4(kSlaveModeOff), &r, &why)) {
         raise_fault("deactivating: leaving slave mode failed: " + why);
@@ -375,6 +385,7 @@ void CobottaSystem::raise_fault(const std::string & why)
   if (!faulted_) {RCLCPP_ERROR(logger_, "FAULT: %s", why.c_str());}
   faulted_ = true;
   faulted_state_ = 1.0;
+  held_state_ = 0.0;  // not known
   if (fault_.empty()) {fault_ = why;}
   link_.close();
   in_flight_ = Ask::kNone;
@@ -385,7 +396,9 @@ void CobottaSystem::become(Mode mode)
 {
   mode_ = mode;
   sent_for_mode_ = false;
-  held_state_ = mode == Mode::kSlave ? 0.0 : 1.0;
+  // 1 only where slave mode is known to be off: not while leaving or entering is in flight.
+  held_state_ = mode == Mode::kHeld || mode == Mode::kCheckMotor || mode == Mode::kCheckErrors ||
+    mode == Mode::kCheckPosition ? 1.0 : 0.0;
 }
 
 bool CobottaSystem::send(Ask ask)
@@ -423,6 +436,7 @@ bool CobottaSystem::send(Ask ask)
     return false;
   }
   in_flight_ = ask;
+  missed_cycle_ = false;
   return true;
 }
 
@@ -455,6 +469,9 @@ void CobottaSystem::handle(const bcap::Reply & reply, bool * delivered)
         // A slvMove sent before the stop began measures the arm from before it: not handed
         // out. What is handed out after a stop starts with the CurJnt read outside slave mode.
         if (ask == Ask::kSlvMove && mode_ != Mode::kSlave) {return;}
+        // A reply that missed the cycle it was asked in is old by the time it is read: it
+        // completes the call but is not handed out (design §4: fresh or NaN).
+        if (missed_cycle_) {return;}
         deliver(*reading);
         *delivered = true;
         return;
@@ -483,7 +500,7 @@ void CobottaSystem::handle(const bcap::Reply & reply, bool * delivered)
           become(Mode::kHeld);
           return;
         }
-        become(hold_wanted_ ? Mode::kHeld : Mode::kEntering);
+        become(hold_wanted_ ? Mode::kHeld : Mode::kCheckPosition);
         return;
       }
     case Ask::kEnter:
@@ -535,6 +552,7 @@ return_type CobottaSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
         handle(reply, &delivered);
         break;
       case BcapLink::Poll::kWaiting:
+        missed_cycle_ = true;
         if (Clock::now() >= call_deadline) {
           raise_fault("no reply within call_timeout_ms (" + std::to_string(config_.call_timeout_ms) +
             " ms): whether the last command reached the arm is unknown");
@@ -561,6 +579,13 @@ void CobottaSystem::take_gpio_requests()
     hold_request_seen_ = hold_request_;
     resume_request_seen_ = resume_request_;
     hold_wanted_ = true;
+    grant_.drop();
+    return;
+  }
+  if (!std::isfinite(resume_request_) || resume_request_ != std::floor(resume_request_)) {
+    // Not a counter: no request, and any grant is gone (a NaN differs from itself and would
+    // otherwise grant every cycle).
+    if (grant_.granted()) {RCLCPP_WARN(logger_, "resume_request is not a whole number: ignored");}
     grant_.drop();
     return;
   }
@@ -639,8 +664,32 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
           break;
         }
         // The grant is kept until the first slvMove, and checked again before entering and
-        // before that move.
+        // before that move. Where the arm was still is kept: it must still be there when the
+        // position is read again just before entering.
+        still_at_rad_ = *this_cycle_reading_;
         become(Mode::kCheckMotor);
+        break;
+      }
+    case Mode::kCheckPosition: {
+        // The position read once more, after the motors and errors: the arm must not have moved
+        // since it was found still, and the command must be within a step of where it is.
+        if (!sent_for_mode_ || link_.in_flight()) {break;}
+        if (!this_cycle_reading_) {
+          RCLCPP_WARN(logger_, "No fresh position before entering: not entering");
+          grant_.drop();
+          become(Mode::kHeld);
+          break;
+        }
+        if (largest_difference(*this_cycle_reading_, still_at_rad_) > config_.still_tolerance_rad ||
+          largest_difference(command, *this_cycle_reading_) > config_.max_step_rad)
+        {
+          RCLCPP_WARN(logger_, "The arm moved while checking, or the command is too far: "
+            "not entering");
+          grant_.drop();
+          become(Mode::kHeld);
+          break;
+        }
+        become(Mode::kEntering);
         break;
       }
     case Mode::kLeaving:
@@ -656,6 +705,7 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
     if (mode_ == Mode::kLeaving) {ask = Ask::kLeave;}
     if (mode_ == Mode::kCheckMotor) {ask = Ask::kMotor;}
     if (mode_ == Mode::kCheckErrors) {ask = Ask::kErrors;}
+    if (mode_ == Mode::kCheckPosition) {ask = Ask::kCurJnt;}
     if (mode_ == Mode::kEntering) {
       // Checked again just before entering: still granted, not expired, the same start.
       if (grant_.admits(config_, command, now)) {
@@ -669,7 +719,9 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
     if (ask != Ask::kNone && send(ask)) {sent_for_mode_ = true;}
   }
   // A hold while checking: back to held (an entry already sent is left by its reply's handler).
-  if (hold_wanted_ && (mode_ == Mode::kCheckMotor || mode_ == Mode::kCheckErrors) &&
+  if (hold_wanted_ &&
+    (mode_ == Mode::kCheckMotor || mode_ == Mode::kCheckErrors ||
+    mode_ == Mode::kCheckPosition) &&
     !link_.in_flight())
   {
     become(Mode::kHeld);
