@@ -244,6 +244,14 @@ CallbackReturn CobottaController::on_deactivate(const rclcpp_lifecycle::State &)
   active_ = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    // A stop or hold not written yet is written now (the arm's trajectory controller runs on
+    // without this one); its caller is answered "not answered by the hardware".
+    if (stop_slot_.taken && !stop_slot_.written && !stop_in_hardware_) {
+      stop_slot_.written = put(command_interfaces_[kStopSeq], stop_slot_.seq);
+    }
+    if (hold_slot_.taken && !hold_slot_.written) {
+      hold_slot_.written = put(command_interfaces_[kHoldRequest], hold_slot_.seq);
+    }
     // A hand request still running in the hardware is told to stop before the interfaces are
     // let go (nobody could stop it through this controller afterwards).
     const bool running =

@@ -262,6 +262,25 @@ TEST_F(CobottaHandTest, AMoveAfterAStopNotYetDoneIsBusy)
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
 }
 
+TEST_F(CobottaHandTest, StopsWhenTheArmIsNoLongerHeld)
+{
+  fake.hand_full_speed_mm_s = 5.0;  // slow: about 6 s to close
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 0.0);
+  set("request_speed_mm_s", 47.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  board->arm_held = false;  // the arm faulted, say
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}, 3000ms));
+  EXPECT_EQ(get("request_result"), code(HandResult::kStopped));
+  EXPECT_GE(fake.count("HandStop"), 1u);
+  EXPECT_GT(get("request_width_mm"), 15.0);
+}
+
 TEST_F(CobottaHandTest, DoesNotStartOnAStaleRead)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

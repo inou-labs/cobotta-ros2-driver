@@ -263,10 +263,10 @@ CallbackReturn CobottaHand::on_deactivate(const rclcpp_lifecycle::State &)
     }
   }
   if (stop_asked) {
-    // Sent (if it could be), but not seen to stop: not done.
+    // Sent (if it could be), but not seen to stop: not done (NO_ANSWER only for a lost answer).
     std::lock_guard<std::mutex> lock(mutex_);
     stop_done_seq_ = *stop_asked;
-    stop_done_ = Outcome{HandResult::kNoAnswer, kNan};
+    stop_done_ = Outcome{faulted_ ? HandResult::kNoAnswer : HandResult::kCancelled, kNan};
   }
   std::lock_guard<std::mutex> lock(mutex_);
   if (status_ == HandStatus::kReady) {status_ = HandStatus::kUnknown;}
@@ -532,6 +532,7 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
 {
   const auto deadline = Clock::now() + std::chrono::milliseconds(config_.motion_timeout_ms);
   std::optional<Reading> previous;
+  bool arm_stop_sent = false;
   while (true) {
     std::optional<double> stop_seq;
     {
@@ -557,6 +558,22 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
       HandResult failure = HandResult::kNone;
       if (!command("HandStop", bcap::empty(), &failure)) {
         answer_stop(Outcome{failure, kNan});
+        if (failure == HandResult::kNoAnswer) {return std::nullopt;}
+      } else {
+        *stopped = true;
+      }
+      not_before = Clock::now();
+      previous.reset();
+    }
+    if (!arm_stop_sent &&
+      (!board_->arm_held || steady_ns() >= board_->arm_held_until_ns))
+    {
+      // The arm no longer vouched for (faulted, deactivated, its loop stalled): the fingers are
+      // told to stop, and the request ends STOPPED once read still.
+      arm_stop_sent = true;
+      RCLCPP_WARN(logger_, "The arm is no longer held: stopping the hand");
+      HandResult failure = HandResult::kNone;
+      if (!command("HandStop", bcap::empty(), &failure)) {
         if (failure == HandResult::kNoAnswer) {return std::nullopt;}
       } else {
         *stopped = true;
@@ -762,6 +779,9 @@ void CobottaHand::worker_loop()
     if (stop_pending_) {
       const double seq = *stop_pending_;
       stop_pending_.reset();
+      request_running_ = true;  // in the same step: no move is taken between the two
+      if (status_ == HandStatus::kReady) {status_ = HandStatus::kUnknown;}
+      settle_board();
       lock.unlock();
       stop_now(seq);
       lock.lock();
