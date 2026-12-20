@@ -717,14 +717,19 @@ void CobottaSystem::take_gpio_requests()
 bool CobottaSystem::hand_lets_enter()
 {
   if (!board_) {return !config_.with_hand;}
-  // Said first, then looked (the hand does the same the other way round; seq_cst atomics): the
-  // hand cannot start a move while this goes on to enter.
+  auto hand_ok = [&] {
+      if (config_.with_hand && !board_->hand_registered) {return false;}  // not configured yet
+      // A registered hand is believed only while its reads keep coming.
+      if (board_->hand_registered && steady_ns() >= board_->hand_fresh_until_ns) {return false;}
+      return !board_->hand_faulted() && !board_->hand_unsettled;
+    };
+  // A hand already busy or not known: refused without touching arm_held (a running hand reads
+  // arm_held to know it may go on).
+  if (!hand_ok()) {return false;}
+  // Said first, then looked again (the hand does the same the other way round; seq_cst
+  // atomics): the hand cannot start a move while this goes on to enter.
   board_->arm_held = false;
-  if (config_.with_hand && !board_->hand_registered) {return false;}  // not configured yet
-  // A registered hand is believed only while its reads keep coming.
-  if (board_->hand_registered && steady_ns() >= board_->hand_fresh_until_ns) {return false;}
-  if (board_->hand_faulted()) {return false;}
-  return !board_->hand_unsettled;
+  return hand_ok();
 }
 
 void CobottaSystem::post_held(Clock::time_point now)

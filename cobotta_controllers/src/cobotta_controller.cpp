@@ -242,15 +242,18 @@ CallbackReturn CobottaController::on_activate(const rclcpp_lifecycle::State &)
 CallbackReturn CobottaController::on_deactivate(const rclcpp_lifecycle::State &)
 {
   active_ = false;
+  bool handed_over = true;  // every stop and hold that had to be written was written
   {
     std::lock_guard<std::mutex> lock(mutex_);
     // A stop or hold not written yet is written now (the arm's trajectory controller runs on
     // without this one); its caller is answered "not answered by the hardware".
     if (stop_slot_.taken && !stop_slot_.written && !stop_in_hardware_) {
       stop_slot_.written = put(command_interfaces_[kStopSeq], stop_slot_.seq);
+      handed_over = handed_over && stop_slot_.written;
     }
     if (hold_slot_.taken && !hold_slot_.written) {
       hold_slot_.written = put(command_interfaces_[kHoldRequest], hold_slot_.seq);
+      handed_over = handed_over && hold_slot_.written;
     }
     // A hand request still running in the hardware is told to stop before the interfaces are
     // let go (nobody could stop it through this controller afterwards).
@@ -264,6 +267,8 @@ CallbackReturn CobottaController::on_deactivate(const rclcpp_lifecycle::State &)
         next_stop_ = stop + 1.0;
         RCLCPP_WARN(get_node()->get_logger(), "Deactivated during a hand request: stop %.0f sent",
           stop);
+      } else {
+        handed_over = false;
       }
     }
     for (Slot * s : {&hand_slot_, &stop_slot_, &hold_slot_, &resume_slot_}) {
@@ -280,6 +285,11 @@ CallbackReturn CobottaController::on_deactivate(const rclcpp_lifecycle::State &)
     }
   }
   answered_.notify_all();
+  if (!handed_over) {
+    // Not a clean deactivation: a stop or hold that had to go out did not.
+    RCLCPP_ERROR(get_node()->get_logger(), "A stop or hold could not be written on deactivating");
+    return CallbackReturn::ERROR;
+  }
   return CallbackReturn::SUCCESS;
 }
 
