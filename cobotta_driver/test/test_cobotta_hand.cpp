@@ -565,5 +565,11 @@ TEST_F(CobottaHandTest, ADeactivatedArmIsNotHeldForTheHand)
   ASSERT_EQ(arm->on_activate(lifecycle), CallbackReturn::SUCCESS);
   ASSERT_EQ(arm->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
   EXPECT_FALSE(board->arm_held);  // held, but not active
+  // Its cycle may still run while inactive: it reads the arm still, and still does not say held.
+  {
+    ArmLoop loop(*arm);
+    std::this_thread::sleep_for(400ms);
+    EXPECT_FALSE(board->arm_held);
+  }
   arm.reset();
 }
