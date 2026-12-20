@@ -21,6 +21,9 @@ DENSO COBOTTA の ros2_control のハードウェアインタフェース（`cob
   `max_step_rad` を超える・NaN・止める時の `slvChangeMode` や `GiveArm` の失敗）：位置を NaN にし、`read`・`write`・
   `on_deactivate` は ERROR を返し、接続を捨てる。**繋ぎ直さない**（同じインスタンスはもう構成も起動もしない）。起動し直すのは
   腕を見た人。
+- resume は、届いた後に指令が変わって初めて効く（JTC に残った古い指令では入らない）。held に戻るたび（拒否・hold・停止）に
+  許可は使い切りになる。同じインスタンスを deactivate してもう一度 activate すると、held から始まり resume を待つ。
+- 読みも関節の範囲を確かめ、外なら故障にする。
 - 読むもの（`SysState`・`GetCurErrorCount`）は固定で、パラメータでは変えられない（`Controller_Execute` に任意の文を渡す口を
   作らない）。関節は記述の順に `axis` 1〜6 を持たせ、順が違えば読み込まない。
 

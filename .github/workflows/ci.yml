@@ -7,8 +7,9 @@ name: CI
 
 on:
   pull_request:
+  # develop and main too: a merge built on an old base is checked once it lands.
   push:
-    branches: ["release/**", "hotfix/**"]
+    branches: ["develop", "main", "release/**", "hotfix/**"]
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}

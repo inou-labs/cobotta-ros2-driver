@@ -10,6 +10,7 @@
 # Passing here says nothing about the real controller.
 import os
 import random
+import re
 import tempfile
 import time
 import unittest
@@ -18,6 +19,7 @@ from builtin_interfaces.msg import Duration
 from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import DynamicInterfaceGroupValues, InterfaceValue
 import launch
+import launch.event_handlers
 import launch_ros.actions
 import launch_testing
 import launch_testing.actions
@@ -34,11 +36,10 @@ os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE'] = 'LOCALHOST'
 os.environ['ROS_DOMAIN_ID'] = str(random.randint(150, 200))
 NS = 'cobotta_driver_test'
 
-PORT = 50071
 JOINTS = [f'joint_{i}' for i in range(1, 7)]
 
 
-def urdf():
+def urdf(port):
     links = '<link name="base_link"/>'
     for i in range(6):
         parent = 'base_link' if i == 0 else f'link{i}'
@@ -47,7 +48,7 @@ def urdf():
             f'<parent link="{parent}"/><child link="link{i + 1}"/><axis xyz="0 0 1"/>'
             '<limit lower="-3" upper="3" effort="1" velocity="1"/></joint>')
     params = {
-        'robot_ip': '127.0.0.1', 'port': str(PORT), 'robot_type_name': 'CVR038A1-NV6-NN',
+        'robot_ip': '127.0.0.1', 'port': str(port), 'robot_type_name': 'CVR038A1-NV6-NN',
         'max_step_rad': '0.02', 'call_timeout_ms': '100', 'read_wait_ms': '6',
         'still_window_s': '0.1', 'still_max_gap_s': '0.05', 'resume_timeout_s': '2.0',
     }
@@ -101,24 +102,36 @@ def generate_test_description():
     controllers = tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False)
     controllers.write(CONTROLLERS)
     controllers.close()
+    # The fake takes any free port and says which. The driver is started only then, pointed at
+    # that port, which the fake holds open: it never connects to something else listening on
+    # a fixed port (a forward to a real controller, say).
     fake = launch.actions.ExecuteProcess(
-        cmd=[os.environ['FAKE_COBOTTA'], str(PORT)], output='screen', name='fake_cobotta')
-    description = {'robot_description': urdf()}
-    rsp = launch_ros.actions.Node(
-        package='robot_state_publisher', executable='robot_state_publisher',
-        namespace=NS, parameters=[description], output='screen')
-    cm = launch_ros.actions.Node(
-        package='controller_manager', executable='ros2_control_node',
-        namespace=NS, parameters=[controllers.name], output='screen')
-    spawner = launch_ros.actions.Node(
-        package='controller_manager', executable='spawner',
-        arguments=['joint_state_broadcaster', 'joint_trajectory_controller', 'arm_gpio',
-                   '-c', f'/{NS}/controller_manager', '--controller-manager-timeout', '30'],
-        output='screen')
+        cmd=[os.environ['FAKE_COBOTTA'], '0'], output='screen', name='fake_cobotta')
+    started = []
+
+    def start_driver(event):
+        found = re.search(rb'on 127\.0\.0\.1:(\d+)', event.text)
+        if started or not found:
+            return None
+        started.append(True)
+        description = {'robot_description': urdf(int(found.group(1)))}
+        rsp = launch_ros.actions.Node(
+            package='robot_state_publisher', executable='robot_state_publisher',
+            namespace=NS, parameters=[description], output='screen')
+        cm = launch_ros.actions.Node(
+            package='controller_manager', executable='ros2_control_node',
+            namespace=NS, parameters=[controllers.name], output='screen')
+        spawner = launch_ros.actions.Node(
+            package='controller_manager', executable='spawner',
+            arguments=['joint_state_broadcaster', 'joint_trajectory_controller', 'arm_gpio',
+                       '-c', f'/{NS}/controller_manager', '--controller-manager-timeout', '30'],
+            output='screen')
+        return [rsp, cm, launch.actions.TimerAction(period=2.0, actions=[spawner])]
+
     return launch.LaunchDescription([
         fake,
-        launch.actions.TimerAction(period=1.0, actions=[rsp, cm]),
-        launch.actions.TimerAction(period=3.0, actions=[spawner]),
+        launch.actions.RegisterEventHandler(launch.event_handlers.OnProcessIO(
+            target_action=fake, on_stdout=start_driver)),
         launch_testing.actions.ReadyToTest(),
     ]), {'fake': fake}
 

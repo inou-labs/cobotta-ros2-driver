@@ -145,6 +145,18 @@ TEST(StopInference, StopsWhenTheArmLagsTheHeldCommand)
   EXPECT_TRUE(s.feed(at(0.10), at(0.103), 0.002));  // the command holds; the arm is past it
 }
 
+TEST(StopInference, StopsWhenTheCancelReadingIsMissedAndTheArmLags)
+{
+  // Cancelled in a cycle without a reading: JTC holds the last one handed out (0.10); the next
+  // reading is already past it.
+  StopInference s;
+  EXPECT_FALSE(s.feed(at(0.09), at(0.08), 0.002));
+  EXPECT_FALSE(s.feed(at(0.10), at(0.09), 0.002));
+  EXPECT_FALSE(s.feed(at(0.11), at(0.10), 0.002));
+  EXPECT_FALSE(s.feed(at(0.10), std::nullopt, 0.002));
+  EXPECT_TRUE(s.feed(at(0.10), at(0.104), 0.002));
+}
+
 TEST(StopInference, DoesNotStopAnArmThatIsStill)
 {
   StopInference s;

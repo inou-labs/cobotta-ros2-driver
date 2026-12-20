@@ -407,8 +407,11 @@ TEST_F(CobottaSystemTest, ACommandThatChangesWhileCheckingDoesNotStart)
   (void)command("arm/resume_request").set_value(1.0);
   const auto moves = fake.count("slvMove");
   const auto motor_reads = fake.count("SysState");
-  ASSERT_EQ(run(40, [&](int i) {set_joint1(i == 0 ? here + 0.019 : here - 0.019);}),
-    return_type::OK);
+  // Cycle 0: the command when the resume comes; 1: the granted start (the checks begin);
+  // after: the command moves away while they run.
+  ASSERT_EQ(run(40, [&](int i) {
+      set_joint1(i == 0 ? here + 0.010 : i == 1 ? here + 0.019 : here - 0.019);
+    }), return_type::OK);
   EXPECT_GT(fake.count("SysState"), motor_reads);  // it did get as far as the checks
   EXPECT_FALSE(hw->in_slave_mode());
   EXPECT_EQ(fake.count("slvMove"), moves);
@@ -500,6 +503,57 @@ TEST_F(CobottaSystemTest, AJointAnswerOfTheWrongTypeIsRefused)
   EXPECT_FALSE(activate());
   fake.bool_cur_jnt = false;
   EXPECT_EQ(fake.count("slvChangeMode"), 0u);
+}
+
+TEST_F(CobottaSystemTest, AResumeNeedsANewCommandAfterIt)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(20), return_type::OK);
+  const double here = joint1();
+  // An old command left in JTC, 0.005 rad from where the arm is; then the resume alone.
+  set_joint1(here + 0.005);
+  ASSERT_EQ(run(5), return_type::OK);
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(
+      state_of("joint_" + std::to_string(j) + "/position"));
+  }
+  const auto entries = fake.count("slvChangeMode");
+  (void)command("arm/resume_request").set_value(1.0);
+  ASSERT_EQ(run(30), return_type::OK);
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(fake.count("slvChangeMode"), entries);
+}
+
+TEST_F(CobottaSystemTest, ActivatingAgainStartsHeld)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(20), return_type::OK);
+  ASSERT_EQ(hw->on_deactivate(state), CallbackReturn::SUCCESS);
+  const auto entries = fake.count("slvChangeMode");
+  ASSERT_EQ(hw->on_activate(state), CallbackReturn::SUCCESS);
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(state_of("arm/held"), 1.0);
+  const double here = command("joint_1/position").get_value();
+  ASSERT_EQ(run(30, [&](int i) {set_joint1(here + 0.0005 * (i + 1));}), return_type::OK);
+  EXPECT_FALSE(hw->in_slave_mode());
+  EXPECT_EQ(fake.count("slvChangeMode"), entries);
+}
+
+TEST_F(CobottaSystemTest, AReadingOutsideTheLimitsFaults)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  (void)command("arm/hold_request").set_value(1.0);
+  ASSERT_EQ(run(10), return_type::OK);
+  auto j = fake.joints_deg();
+  j[1] = 160.0;  // 2.79 rad, past max_rad 2.5
+  fake.set_joints_deg(j);
+  EXPECT_EQ(run(10), return_type::ERROR);
+  EXPECT_NE(hw->fault().find("outside its limits"), std::string::npos) << hw->fault();
 }
 
 TEST_F(CobottaSystemTest, ANotWholeResumeCounterIsNoRequest)

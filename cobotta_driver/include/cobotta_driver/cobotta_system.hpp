@@ -105,7 +105,9 @@ private:
   bool hold_wanted_ = false;
   bool first_move_pending_ = false;  // entered; the granted start is not sent yet
   bool missed_cycle_ = false;  // the call in flight was not answered in the cycle it was asked
-  Joints still_at_rad_{};  // where the arm was found still when a resume began its checks
+  Joints still_at_rad_{};
+  Joints command_at_grant_rad_{};  // the command when the resume came
+  bool activated_before_ = false;  // a second activation starts held  // where the arm was found still when a resume began its checks
   bool faulted_ = false;  // latched for the life of this instance
   std::string fault_;
 

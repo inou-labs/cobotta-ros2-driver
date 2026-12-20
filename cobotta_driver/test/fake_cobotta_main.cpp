@@ -1,9 +1,11 @@
 // The fake COBOTTA on its own: serves on 127.0.0.1 until killed, and prints when slave mode is
-// entered or left. `fake_cobotta_server [port]`. For bringing a whole launch up against it, in a
+// entered or left. `fake_cobotta_server [port]` (0 or none: any free port). It
+// exits with 2 when it cannot listen. For bringing a whole launch up against it, in a
 // container without a network. Never installed.
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <thread>
 
 #include "fake_cobotta.hpp"
@@ -18,7 +20,14 @@ int main(int argc, char ** argv)
 {
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
-  cobotta_driver::FakeCobotta fake(argc > 1 ? std::atoi(argv[1]) : 0);
+  std::unique_ptr<cobotta_driver::FakeCobotta> owned;
+  try {
+    owned = std::make_unique<cobotta_driver::FakeCobotta>(argc > 1 ? std::atoi(argv[1]) : 0);
+  } catch (const std::exception & e) {
+    std::fprintf(stderr, "%s\n", e.what());
+    return 2;
+  }
+  auto & fake = *owned;
   std::printf("fake COBOTTA (b-CAP) on 127.0.0.1:%d\n", fake.port());
   std::fflush(stdout);
   bool slave = false;

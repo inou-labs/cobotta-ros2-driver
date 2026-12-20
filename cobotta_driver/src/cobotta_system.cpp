@@ -117,6 +117,13 @@ std::optional<Joints> CobottaSystem::joints_of(const bcap::Reply & reply, std::s
       return std::nullopt;
     }
   }
+  for (std::size_t i = 0; i < kArmJoints; ++i) {
+    if (out[i] < config_.min_rad[i] || out[i] > config_.max_rad[i]) {
+      *why = "joint " + std::to_string(i + 1) + " reads " + std::to_string(out[i]) +
+        " rad, outside its limits";
+      return std::nullopt;
+    }
+  }
   extra_values_.assign(numbers->begin() + kArmJoints, numbers->end());
   return out;
 }
@@ -256,9 +263,12 @@ CallbackReturn CobottaSystem::on_cleanup(const rclcpp_lifecycle::State &)
   if (!faulted_ && connected_ && link_.is_open()) {
     bcap::Reply r;
     std::string why;
-    call(bcap::kRobotRelease, {bcap::ui4(robot_handle_)}, &r, &why);
-    call(bcap::kControllerDisconnect, {bcap::ui4(controller_handle_)}, &r, &why);
-    call(bcap::kServiceStop, {}, &r, &why);
+    if (!call(bcap::kRobotRelease, {bcap::ui4(robot_handle_)}, &r, &why) ||
+      !call(bcap::kControllerDisconnect, {bcap::ui4(controller_handle_)}, &r, &why) ||
+      !call(bcap::kServiceStop, {}, &r, &why))
+    {
+      raise_fault("cleaning up: " + why);
+    }
   }
   connected_ = false;
   link_.close();
@@ -314,9 +324,12 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
       return refuse("joint " + std::to_string(i + 1) + " is outside its limits now");
     }
   }
+  // Activated again (after a deactivate, which left slave mode): it starts held, and enters
+  // only by the resume path, like after any stop. Only the first activation enters directly.
+  const bool enter_now = !activated_before_;
   if (!robot_execute("slvSendFormat", bcap::i4(kSendFormatNone), &r, &why) ||
     !robot_execute("slvRecvFormat", bcap::i4(kRecvFormatJoint), &r, &why) ||
-    !robot_execute("slvChangeMode", bcap::i4(kSlaveModeSyncJoint), &r, &why))
+    (enter_now && !robot_execute("slvChangeMode", bcap::i4(kSlaveModeSyncJoint), &r, &why)))
   {
     return refuse(why);
   }
@@ -330,6 +343,14 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
   still_.reset();
   grant_.drop();
   hold_wanted_ = false;
+  activated_before_ = true;
+  held_command_rad_ = *reading;
+  command_at_grant_rad_ = *reading;
+  if (!enter_now) {
+    become(Mode::kHeld);
+    RCLCPP_INFO(logger_, "Activated again: held until the supervisor resumes");
+    return CallbackReturn::SUCCESS;
+  }
   become(Mode::kSlave);
   RCLCPP_INFO(logger_, "In slave mode");
   return CallbackReturn::SUCCESS;
@@ -563,6 +584,11 @@ return_type CobottaSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
         call_deadline);
     switch (link_.poll(until, &reply, &why)) {
       case BcapLink::Poll::kReply:
+        // Taken after the cycle's deadline (the thread was late): completes the call, is not
+        // handed out.
+        if (Clock::now() > now + std::chrono::milliseconds(config_.read_wait_ms)) {
+          missed_cycle_ = true;
+        }
         // Past the communication deadline, a reply is not taken: the call already counts as
         // lost, whatever came back.
         if (Clock::now() > call_deadline) {
@@ -615,6 +641,9 @@ void CobottaSystem::take_gpio_requests()
     grant_.drop();  // a new request replaces the old one, even when it is not valid itself
     if (all_finite(resume_start_rad_)) {
       grant_.grant(resume_start_rad_, Clock::now());
+      // The command when the resume came: the new trajectory must change it (an old command
+      // left in JTC does not start the arm).
+      command_at_grant_rad_ = position_commands_rad_;
     } else {
       RCLCPP_WARN(logger_, "A resume without a finite start: ignored");
     }
@@ -671,7 +700,8 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
       }
     case Mode::kHeld: {
         hold_wanted_ = false;
-        const bool moved_from_hold = largest_difference(command, held_command_rad_) > 1e-9;
+        const bool moved_from_hold = largest_difference(command, held_command_rad_) > 1e-9 &&
+          largest_difference(command, command_at_grant_rad_) > 1e-9;
         if (!grant_.granted() || !moved_from_hold || !last_reading_rad_ || link_.in_flight()) {
           break;
         }

@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 #include "cobotta_driver/bcap.hpp"
 
@@ -31,16 +32,22 @@ std::int64_t now_ns()
 FakeCobotta::FakeCobotta(int port)
 {
   listen_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (listen_fd_ < 0) {throw std::runtime_error("fake COBOTTA: no socket");}
   int one = 1;
   ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
   sockaddr_in a{};
   a.sin_family = AF_INET;
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   a.sin_port = htons(static_cast<std::uint16_t>(port));
-  ::bind(listen_fd_, reinterpret_cast<sockaddr *>(&a), sizeof(a));
-  ::listen(listen_fd_, 4);
   socklen_t len = sizeof(a);
-  ::getsockname(listen_fd_, reinterpret_cast<sockaddr *>(&a), &len);
+  if (::bind(listen_fd_, reinterpret_cast<sockaddr *>(&a), sizeof(a)) != 0 ||
+    ::listen(listen_fd_, 4) != 0 ||
+    ::getsockname(listen_fd_, reinterpret_cast<sockaddr *>(&a), &len) != 0)
+  {
+    // Something else holds the port: the fake does not start, so nothing is pointed at it.
+    ::close(listen_fd_);
+    throw std::runtime_error("fake COBOTTA: cannot listen on 127.0.0.1:" + std::to_string(port));
+  }
   port_ = ntohs(a.sin_port);
   thread_ = std::thread([this] {serve();});
 }

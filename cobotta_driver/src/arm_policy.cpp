@@ -50,26 +50,30 @@ std::string judge_command(const DriverConfig & config, const Joints & command,
 bool StopInference::feed(
   const Joints & command, const std::optional<Joints> & reading, double moving_rad)
 {
-  if (!reading) {
-    // A missed reading neither confirms nor breaks an echo: it holds if the command has not
-    // changed since (JTC still holds the same value).
-    if (!(echoed_cycles_ > 0 && largest_difference(command, echoed_command_) < 1e-9)) {
-      echoed_cycles_ = 0;
-      moved_ = false;
+  // What the command is compared with: this cycle's reading, or when it is missing, the last
+  // one handed out (JTC holds that one when it cancels in such a cycle).
+  const std::optional<Joints> basis = reading ? reading :
+    (recent_.empty() ? std::nullopt : std::optional<Joints>(recent_.back()));
+  bool moving = false;
+  if (basis) {
+    for (const auto & earlier : recent_) {
+      moving = moving || largest_difference(*basis, earlier) > moving_rad;
     }
+  }
+  if (reading) {
+    recent_.push_back(*reading);
+    if (recent_.size() > kMovingCycles) {recent_.pop_front();}
+  }
+  if (!basis) {
+    echoed_cycles_ = 0;
+    moved_ = false;
     return false;
   }
-  bool moving = false;
-  for (const auto & earlier : recent_) {
-    moving = moving || largest_difference(*reading, earlier) > moving_rad;
-  }
-  recent_.push_back(*reading);
-  if (recent_.size() > kMovingCycles) {recent_.pop_front();}
   if (echoed_cycles_ > 0 && largest_difference(command, echoed_command_) < 1e-9) {
     // The command still holds the reading it echoed: the hold goes on, whether or not the arm
-    // (lagging, decelerating) reads the same now.
-    ++echoed_cycles_;
-  } else if (largest_difference(command, *reading) < 1e-9) {
+    // (lagging, decelerating) reads the same now. Only a new reading counts a cycle.
+    if (reading) {++echoed_cycles_;}
+  } else if (largest_difference(command, *basis) < 1e-9) {
     // The command began to echo the reading: whether the arm was moving then.
     moved_ = moving;
     echoed_cycles_ = 1;
