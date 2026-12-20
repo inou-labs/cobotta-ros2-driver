@@ -60,7 +60,7 @@ inline hardware_interface::HardwareInfo description(
       urdf += "<command_interface name=\"resume_start_" + std::to_string(i) + "\"/>";
     }
     urdf += "<state_interface name=\"held\"/><state_interface name=\"faulted\"/>"
-      "<state_interface name=\"hold_done\"/></gpio>";
+      "<state_interface name=\"hold_done\"/><state_interface name=\"still_held\"/></gpio>";
   }
   urdf += "</ros2_control></robot>";
   return hardware_interface::parse_control_resources_from_urdf(urdf).at(0);

@@ -63,7 +63,7 @@ def urdf(port):
             '<command_interface name="resume_request"/>'
             + ''.join(f'<command_interface name="resume_start_{i}"/>' for i in range(1, 7))
             + '<state_interface name="held"/><state_interface name="faulted"/>'
-            '<state_interface name="hold_done"/></gpio>')
+            '<state_interface name="hold_done"/><state_interface name="still_held"/></gpio>')
     return (f'<?xml version="1.0"?><robot name="cobotta">{links}'
             '<ros2_control name="cobotta" type="system"><hardware>'
             f'<plugin>cobotta_driver/CobottaSystem</plugin>{hw}</hardware>{joints}{gpio}'
@@ -95,7 +95,7 @@ CONTROLLERS = f"""
         - interfaces: {GPIO_COMMANDS}
     state_interfaces:
       arm:
-        - interfaces: [held, faulted, hold_done]
+        - interfaces: [held, faulted, hold_done, still_held]
 """
 
 

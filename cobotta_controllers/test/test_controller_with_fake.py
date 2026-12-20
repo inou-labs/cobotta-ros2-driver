@@ -75,7 +75,7 @@ def urdf(port):
                 '<command_interface name="resume_request"/>'
                 + ''.join(f'<command_interface name="resume_start_{i}"/>' for i in range(1, 7))
                 + '<state_interface name="held"/><state_interface name="faulted"/>'
-                '<state_interface name="hold_done"/></gpio>')
+                '<state_interface name="hold_done"/><state_interface name="still_held"/></gpio>')
     hand_gpio = ('<gpio name="hand">'
                  + ''.join(f'<command_interface name="{c}"/>' for c in HAND_COMMANDS)
                  + ''.join(f'<state_interface name="{s}"/>' for s in HAND_STATES) + '</gpio>')
@@ -266,8 +266,20 @@ class TestControllerWithFake(unittest.TestCase):
         self.spin_for(0.5)
         r = self.hand_move(25.0, 20.0).result
         self.assertEqual(r.code, HandResult.DONE, r.meaning)
-        r = self.call(self.stop, HandStop.Request()).result
+
+        # 5. A stop while a slow move waits for its answer: taken at once (the move's service
+        #    holds no executor thread), and the move ends STOPPED.
+        self.assertTrue(self.move.wait_for_service(timeout_sec=5.0))
+        moving = self.move.call_async(HandMove.Request(width_mm=0.0, speed_mm_s=1.0))
+        self.wait_for('the slow move', lambda: self.hand and self.hand.moving, 5.0)
+        r = self.call(self.stop, HandStop.Request(), timeout=5.0).result
         self.assertEqual(r.code, HandResult.DONE, r.meaning)
+        self.assertTrue(math.isfinite(r.width_mm))
+        rclpy.spin_until_future_complete(self.node, moving, timeout_sec=5.0)
+        self.assertIsNotNone(moving.result(), 'the move did not answer')
+        self.assertEqual(moving.result().result.code, HandResult.STOPPED,
+                         moving.result().result.meaning)
+        self.assertGreater(moving.result().result.width_mm, 15.0)
         self.assertTrue(math.isfinite(self.hand.width_mm))
         self.assertFalse(self.hand.faulted)
 

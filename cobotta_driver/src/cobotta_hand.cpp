@@ -373,10 +373,15 @@ bool CobottaHand::settled(std::optional<Reading> & since, const Reading & r) con
     since.reset();
     return false;
   }
-  if (!since || std::fabs(r.width_mm - since->width_mm) > config_.still_width_mm) {
+  if (!since || std::fabs(r.width_mm - since->width_mm) > config_.still_width_mm ||
+    r.at - since->run_last > max_read_gap())
+  {
+    // A new run: the first read, a moved width, or a gap too long to say it stayed still.
     since = r;
+    since->run_last = r.at;
     return false;
   }
+  since->run_last = r.at;
   return r.at - since->at >= std::chrono::milliseconds(config_.still_min_ms) &&
          r.at > since->at;  // two reads at least
 }
@@ -387,6 +392,10 @@ void CobottaHand::publish(const Reading & r)
   width_mm_ = r.width_mm;
   moving_ = r.moving;
   readings_ += 1.0;
+  if (board_) {
+    board_->hand_fresh_until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      (r.at + max_read_gap()).time_since_epoch()).count();
+  }
 }
 
 std::optional<CobottaHand::Reading> CobottaHand::read_hand()

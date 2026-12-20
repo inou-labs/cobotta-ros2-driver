@@ -1,6 +1,7 @@
 #include "cobotta_controllers/cobotta_controller.hpp"
 
 #include <algorithm>
+#include <thread>
 #include <cmath>
 #include <limits>
 #include <type_traits>
@@ -40,7 +41,7 @@ enum Command : std::size_t
 };
 enum State : std::size_t
 {
-  kHeld, kArmFaulted, kHoldDone, kDone, kResult, kResultWidth, kStopDone, kStopResult, kWidthMm, kMoving,
+  kHeld, kArmFaulted, kHoldDone, kStillHeld, kDone, kResult, kResultWidth, kStopDone, kStopResult, kWidthMm, kMoving,
   kStatus, kHandFaulted, kReadingSeq, kStopWidth,
 };
 
@@ -104,7 +105,7 @@ InterfaceConfiguration CobottaController::command_interface_configuration() cons
 InterfaceConfiguration CobottaController::state_interface_configuration() const
 {
   InterfaceConfiguration c{interface_configuration_type::INDIVIDUAL, {}};
-  c.names = {arm_ + "/held", arm_ + "/faulted", arm_ + "/hold_done"};
+  c.names = {arm_ + "/held", arm_ + "/faulted", arm_ + "/hold_done", arm_ + "/still_held"};
   for (const char * n : {"request_done", "request_result", "request_width_mm", "stop_done",
       "stop_result", "width_mm", "moving", "status", "faulted", "reading_seq", "stop_width_mm"})
   {
@@ -150,34 +151,41 @@ CallbackReturn CobottaController::on_configure(const rclcpp_lifecycle::State &)
   const auto qos = rmw_qos_profile_services_default;
 #endif
   using namespace cobotta_msgs::srv;  // NOLINT
+  // Deferred responses: a callback takes the request and returns at once; the responder thread
+  // answers it later. No executor thread is held while a hand moves, so a stop is always taken.
   services_group_ = node->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
   move_ = node->create_service<HandMove>(
-    "~/hand/move", [this](const std::shared_ptr<HandMove::Request> rq,
-    std::shared_ptr<HandMove::Response> rs) {
-      rs->result = ask_hand(1, rq->width_mm, rq->speed_mm_s);
+    "~/hand/move", [this](std::shared_ptr<rmw_request_id_t> h,
+    const std::shared_ptr<HandMove::Request> rq) {
+      take(Which::kMove, h, rq->width_mm, rq->speed_mm_s, {});
     }, qos, services_group_);
   grip_ = node->create_service<HandGrip>(
-    "~/hand/grip", [this](const std::shared_ptr<HandGrip::Request> rq,
-    std::shared_ptr<HandGrip::Response> rs) {
-      rs->result = ask_hand(2, rq->force_n, 0.0);
+    "~/hand/grip", [this](std::shared_ptr<rmw_request_id_t> h,
+    const std::shared_ptr<HandGrip::Request> rq) {
+      take(Which::kGrip, h, rq->force_n, 0.0, {});
     }, qos, services_group_);
   stop_ = node->create_service<HandStop>(
-    "~/hand/stop", [this](const std::shared_ptr<HandStop::Request>,
-    std::shared_ptr<HandStop::Response> rs) {
-      rs->result = ask_stop();
+    "~/hand/stop", [this](std::shared_ptr<rmw_request_id_t> h,
+    const std::shared_ptr<HandStop::Request>) {
+      take(Which::kStop, h, 0.0, 0.0, {});
     }, qos, services_group_);
   hold_ = node->create_service<ArmHold>(
-    "~/arm/hold", [this](const std::shared_ptr<ArmHold::Request>,
-    std::shared_ptr<ArmHold::Response> rs) {
-      rs->held = ask_arm(1, {}, &rs->message);
+    "~/arm/hold", [this](std::shared_ptr<rmw_request_id_t> h,
+    const std::shared_ptr<ArmHold::Request>) {
+      take(Which::kHold, h, 0.0, 0.0, {});
     }, qos, services_group_);
   resume_ = node->create_service<ArmResume>(
-    "~/arm/resume", [this](const std::shared_ptr<ArmResume::Request> rq,
-    std::shared_ptr<ArmResume::Response> rs) {
+    "~/arm/resume", [this](std::shared_ptr<rmw_request_id_t> h,
+    const std::shared_ptr<ArmResume::Request> rq) {
       std::array<double, 6> start{};
       std::copy(rq->start_rad.begin(), rq->start_rad.end(), start.begin());
-      rs->written = ask_arm(2, start, &rs->message);
+      take(Which::kResume, h, 0.0, 0.0, start);
     }, qos, services_group_);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    responder_running_ = true;
+  }
+  responder_ = std::thread([this] {respond_loop();});
 
   state_publisher_ = node->create_publisher<cobotta_msgs::msg::HandState>(
     "~/hand/state", rclcpp::SystemDefaultsQoS());
@@ -195,10 +203,21 @@ CallbackReturn CobottaController::on_activate(const rclcpp_lifecycle::State &)
     std::max(usable(state(kStopDone)), usable(command_interfaces_[kStopSeq].get_value())) + 1.0;
   next_hold_ = usable(command_interfaces_[kHoldRequest].get_value()) + 1.0;
   next_resume_ = usable(command_interfaces_[kResumeRequest].get_value()) + 1.0;
-  hand_slot_ = Slot{};
-  stop_slot_ = Slot{};
-  hold_slot_ = Slot{};
-  resume_slot_ = Slot{};
+  // Slots whose answer is still to be sent are left to the responder.
+  for (Slot * slot : {&hand_slot_, &stop_slot_, &hold_slot_, &resume_slot_}) {
+    if (!slot->header) {*slot = Slot{};}
+  }
+  // A hand request or stop written before and not answered by the hardware is still running
+  // there: tracked as abandoned, so no new move or grip goes out until it ends.
+  auto outstanding = [&](Slot & slot, std::size_t command, std::size_t done) {
+      const double written = usable(command_interfaces_[command].get_value());
+      if (!slot.taken && written > usable(state(done))) {
+        slot.taken = slot.written = slot.abandoned = true;
+        slot.seq = written;
+      }
+    };
+  outstanding(hand_slot_, kSeq, kDone);
+  outstanding(stop_slot_, kStopSeq, kStopDone);
   ++activation_;
   published_once_ = false;
   active_ = true;
@@ -227,130 +246,178 @@ double CobottaController::state(std::size_t index) const
   return state_interfaces_[index].get_value();
 }
 
-bool CobottaController::wait(
-  Slot & slot, std::uint64_t activation, std::chrono::milliseconds timeout,
-  std::unique_lock<std::mutex> & lock, HandResult * result, bool keep_until_answered)
+CobottaController::~CobottaController()
 {
-  auto mine = [&] {return slot.taken && slot.activation == activation;};
-  answered_.wait_for(lock, timeout, [&] {return !mine() || slot.answered;});
-  const bool answered = mine() && slot.answered;
-  if (answered && result) {*result = slot.result;}
-  if (mine()) {
-    if (!answered && keep_until_answered && slot.written) {
-      slot.abandoned = true;
+  end_responder();
+}
+
+CallbackReturn CobottaController::on_cleanup(const rclcpp_lifecycle::State &)
+{
+  end_responder();
+  return CallbackReturn::SUCCESS;
+}
+
+void CobottaController::end_responder()
+{
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    responder_running_ = false;
+  }
+  answered_.notify_all();
+  if (responder_.joinable()) {responder_.join();}
+}
+
+CobottaController::Slot & CobottaController::slot_of(Which which)
+{
+  switch (which) {
+    case Which::kMove:
+    case Which::kGrip: return hand_slot_;
+    case Which::kStop: return stop_slot_;
+    case Which::kHold: return hold_slot_;
+    case Which::kResume: break;
+  }
+  return resume_slot_;
+}
+
+void CobottaController::take(
+  Which which, std::shared_ptr<rmw_request_id_t> header, double a, double b,
+  const std::array<double, 6> & start_rad)
+{
+  HandResult refused;
+  refused.width_mm = kNan;
+  std::string why;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Slot & slot = slot_of(which);
+    if (!active_) {
+      refused.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
+      why = "this controller is not active";
+    } else if (slot.taken) {
+      // One at a time (a stop already on its way is not sent twice; a request the service gave
+      // up on is still running in the hardware).
+      refused.code = HandResult::BUSY;
+      why = "another one is on its way";
+    } else if (which == Which::kResume && hold_slot_.taken) {
+      refused.code = HandResult::BUSY;
+      why = "a hold is on its way";
+    } else if (which == Which::kResume &&
+      std::any_of(start_rad.begin(), start_rad.end(), [](double v) {return !std::isfinite(v);}))
+    {
+      refused.code = HandResult::INVALID;
+      why = "the start is not finite";
     } else {
-      slot = Slot{};
-    }
-  }
-  return answered;
-}
-
-HandResult CobottaController::ask_hand(int kind, double a, double b)
-{
-  HandResult out;
-  out.width_mm = kNan;
-  std::unique_lock<std::mutex> lock(mutex_);
-  if (!active_) {
-    out.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
-  } else if (hand_slot_.taken) {
-    out.code = HandResult::BUSY;
-  } else if (next_seq_ > kLargestSeq) {
-    out.code = HandResult::INVALID;
-  } else {
-    hand_slot_ = Slot{};
-    hand_slot_.taken = true;
-    hand_slot_.activation = activation_;
-    hand_slot_.seq = next_seq_;
-    next_seq_ += 1.0;
-    hand_slot_.kind = kind;
-    hand_slot_.a = a;
-    hand_slot_.b = b;
-    const double seq = hand_slot_.seq;
-    if (!wait(hand_slot_, activation_, answer_timeout_, lock, &out, true)) {
-      out.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
-      out.width_mm = kNan;
-    }
-    RCLCPP_INFO(get_node()->get_logger(), "Hand request %.0f (kind %d): %s", seq, kind,
-      meaning_of(out.code).c_str());
-  }
-  out.meaning = meaning_of(out.code);
-  return out;
-}
-
-HandResult CobottaController::ask_stop()
-{
-  HandResult out;
-  out.width_mm = kNan;
-  std::unique_lock<std::mutex> lock(mutex_);
-  if (!active_) {
-    out.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
-  } else if (stop_slot_.taken) {
-    // A stop already on its way: this one is not sent again.
-    out.code = HandResult::BUSY;
-  } else {
-    stop_slot_ = Slot{};
-    stop_slot_.taken = true;
-    stop_slot_.activation = activation_;
-    stop_slot_.seq = next_stop_;
-    next_stop_ += 1.0;
-    if (!wait(stop_slot_, activation_, answer_timeout_, lock, &out, true)) {
-      out.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
-      out.width_mm = kNan;
-    }
-  }
-  out.meaning = meaning_of(out.code);
-  return out;
-}
-
-bool CobottaController::ask_arm(
-  int kind, const std::array<double, 6> & start_rad, std::string * why)
-{
-  std::unique_lock<std::mutex> lock(mutex_);
-  if (!active_) {
-    *why = "this controller is not active";
-    return false;
-  }
-  Slot & slot = kind == 1 ? hold_slot_ : resume_slot_;
-  if (slot.taken) {
-    *why = kind == 1 ? "another hold is on its way" : "another resume is on its way";
-    return false;
-  }
-  if (kind == 2 && hold_slot_.taken) {
-    *why = "a hold is on its way";
-    return false;
-  }
-  if (kind == 2) {
-    for (double v : start_rad) {
-      if (!std::isfinite(v)) {
-        *why = "the start is not finite";
-        return false;
+      double & next = which == Which::kStop ? next_stop_ : which == Which::kHold ? next_hold_ :
+        which == Which::kResume ? next_resume_ : next_seq_;
+      if (next > kLargestSeq) {
+        refused.code = HandResult::INVALID;
+        why = "request numbers are used up; recreate the hardware and this controller";
+      } else {
+        slot = Slot{};
+        slot.taken = true;
+        slot.which = which;
+        slot.header = header;
+        slot.seq = next;
+        next += 1.0;
+        slot.kind = which == Which::kGrip ? 2 : 1;
+        slot.a = a;
+        slot.b = b;
+        slot.start_rad = start_rad;
+        slot.deadline = std::chrono::steady_clock::now() +
+          (which == Which::kHold ? hold_timeout_ : answer_timeout_);
+        return;
       }
     }
   }
-  slot = Slot{};
-  slot.taken = true;
-  slot.activation = activation_;
-  slot.kind = kind;
-  slot.start_rad = start_rad;
-  if (kind == 1) {
-    slot.seq = next_hold_;
-    next_hold_ += 1.0;
-  } else {
-    slot.seq = next_resume_;
-    next_resume_ += 1.0;
+  send(which, header, refused, why);
+}
+
+void CobottaController::send(
+  Which which, const std::shared_ptr<rmw_request_id_t> & header, HandResult result,
+  const std::string & why)
+{
+  using namespace cobotta_msgs::srv;  // NOLINT
+  result.meaning = meaning_of(result.code);
+  switch (which) {
+    case Which::kMove: {
+        HandMove::Response r;
+        r.result = result;
+        move_->send_response(*header, r);
+        break;
+      }
+    case Which::kGrip: {
+        HandGrip::Response r;
+        r.result = result;
+        grip_->send_response(*header, r);
+        break;
+      }
+    case Which::kStop: {
+        HandStop::Response r;
+        r.result = result;
+        stop_->send_response(*header, r);
+        break;
+      }
+    case Which::kHold: {
+        ArmHold::Response r;
+        r.held = result.code == HandResult::DONE;
+        r.message = r.held ? "held" : why.empty() ? "the arm did not say it is held in time" : why;
+        hold_->send_response(*header, r);
+        break;
+      }
+    case Which::kResume: {
+        ArmResume::Response r;
+        r.written = result.code == HandResult::DONE;
+        r.message = r.written ?
+          "written (the arm enters only when a trajectory from this start comes)" :
+          !why.empty() ? why :
+          result.code == HandResult::CANCELLED ? "cancelled by a hold" : "not written in time";
+        resume_->send_response(*header, r);
+        break;
+      }
   }
-  HandResult result;
-  const bool answered = wait(slot, activation_, kind == 1 ? hold_timeout_ : answer_timeout_,
-      lock, &result, false);
-  // Answered by a deactivation is not done.
-  if (!answered || result.code != HandResult::DONE) {
-    *why = kind == 1 ? "the arm did not say it is held in time" :
-      answered && result.code == HandResult::CANCELLED ? "cancelled by a hold" :
-      "not written in time";
-    return false;
+  if (which == Which::kMove || which == Which::kGrip) {
+    RCLCPP_INFO(get_node()->get_logger(), "Hand request (%s): %s",
+      which == Which::kMove ? "move" : "grip", result.meaning.c_str());
   }
-  *why = kind == 1 ? "held" : "written (the arm enters only when a trajectory from this start comes)";
-  return true;
+}
+
+void CobottaController::respond_loop()
+{
+  struct Answer
+  {
+    Which which;
+    std::shared_ptr<rmw_request_id_t> header;
+    HandResult result;
+  };
+  std::unique_lock<std::mutex> lock(mutex_);
+  while (responder_running_) {
+    answered_.wait_for(lock, std::chrono::milliseconds(10));
+    std::vector<Answer> answers;
+    const auto now = std::chrono::steady_clock::now();
+    for (Slot * slot : {&hand_slot_, &stop_slot_, &hold_slot_, &resume_slot_}) {
+      if (!slot->taken || !slot->header) {continue;}
+      if (slot->answered) {
+        answers.push_back({slot->which, slot->header, slot->result});
+        *slot = Slot{};
+      } else if (now >= slot->deadline) {
+        HandResult late;
+        late.code = HandResult::NOT_ANSWERED_BY_HARDWARE;
+        late.width_mm = kNan;
+        answers.push_back({slot->which, slot->header, late});
+        const bool hand = slot == &hand_slot_ || slot == &stop_slot_;
+        if (hand && slot->written) {
+          // Still running in the hardware: kept until it answers there (update() clears it).
+          slot->abandoned = true;
+          slot->header.reset();
+        } else {
+          *slot = Slot{};
+        }
+      }
+    }
+    if (answers.empty()) {continue;}
+    lock.unlock();
+    for (const auto & answer : answers) {send(answer.which, answer.header, answer.result, "");}
+    lock.lock();
+  }
 }
 
 controller_interface::return_type CobottaController::update(
@@ -444,7 +511,8 @@ controller_interface::return_type CobottaController::update(
       m.status = std::isfinite(status) && status >= 0 && status <= 2 ?
         static_cast<std::uint8_t>(status) : cobotta_msgs::msg::HandState::UNKNOWN;
       m.faulted = state(kHandFaulted) != 0.0 || state(kArmFaulted) != 0.0;
-      m.arm_held = state(kHeld) == 1.0;
+      // What the hand goes by: held and read still (arm/held alone is 1 right after leaving).
+      m.arm_held = state(kStillHeld) == 1.0;
       state_rt_->unlockAndPublish();
       last_published_ = time;
       published_once_ = true;

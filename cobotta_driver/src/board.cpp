@@ -1,5 +1,6 @@
 #include "cobotta_driver/board.hpp"
 
+#include <chrono>
 #include <map>
 
 namespace cobotta_driver
@@ -16,6 +17,12 @@ std::string Board::hand_fault() const
 {
   std::lock_guard<std::mutex> lock(mutex_);
   return hand_fault_;
+}
+
+std::int64_t steady_ns()
+{
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 std::shared_ptr<Board> board_for(const std::string & robot_ip, std::uint16_t port)

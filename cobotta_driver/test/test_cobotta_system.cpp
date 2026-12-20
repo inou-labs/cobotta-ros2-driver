@@ -447,6 +447,32 @@ TEST_F(CobottaSystemTest, DoesNotEnterOnAResumeWhileTheHandIsNotSettled)
   EXPECT_FALSE(board->arm_held);
 }
 
+TEST_F(CobottaSystemTest, DoesNotEnterWhileTheHandsReadsHaveStopped)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  // A hand registered and said settled, but its newest read is old (its reader stalled).
+  board->hand_registered = true;
+  board->hand_unsettled = false;
+  board->hand_fresh_until_ns = steady_ns() - 1;
+  ASSERT_TRUE(activate());
+  EXPECT_FALSE(hw->in_slave_mode());
+  // Reads coming again: it enters on a resume.
+  board->hand_fresh_until_ns = steady_ns() + 60'000'000'000LL;
+  ASSERT_EQ(run(20), return_type::OK);
+  const double here = joint1();
+  for (int j = 1; j <= 6; ++j) {
+    (void)command("arm/resume_start_" + std::to_string(j)).set_value(
+      state_of("joint_" + std::to_string(j) + "/position"));
+  }
+  (void)command("arm/resume_request").set_value(1.0);
+  set_joint1(here);
+  ASSERT_EQ(run(60, [&](int i) {set_joint1(here + 0.002 * std::max(0, i - 1));}),
+    return_type::OK);
+  EXPECT_TRUE(hw->in_slave_mode());
+  board->hand_registered = false;
+}
+
 TEST_F(CobottaSystemTest, AHoldInTheSameCycleAsAResumeWins)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

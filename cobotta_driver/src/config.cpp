@@ -239,6 +239,14 @@ std::optional<HandConfig> parse_hand_config(
     *why = "hand_min_width_mm must be at least 0 and below hand_max_width_mm";
     return std::nullopt;
   }
+  // Below half the travel (closed and open told apart), and the still width below it.
+  if (!(c.width_tolerance_mm < (c.max_width_mm - c.min_width_mm) / 2.0) ||
+    !(c.still_width_mm < c.width_tolerance_mm))
+  {
+    *why = "hand_width_tolerance_mm must be under half of (hand_max_width_mm - hand_min_width_mm),"
+      " and hand_still_width_mm under it";
+    return std::nullopt;
+  }
   return c;
 }
 

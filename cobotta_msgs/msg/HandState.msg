@@ -9,4 +9,4 @@ float64 width_mm              # 最も新しく読んだ指の間の幅。まだ
 bool moving                   # HandBusyState が動作中と言う（指が止まる約 40 ms 前に false になる）
 uint8 status
 bool faulted                  # 返事を失った。ドライバ全体が止まっている
-bool arm_held                 # 腕がスレーブモードの外にいる（ハンドが動ける）
+bool arm_held                 # 腕が active で、スレーブモードの外にいて、静止と読まれている（ハンドが動ける条件）

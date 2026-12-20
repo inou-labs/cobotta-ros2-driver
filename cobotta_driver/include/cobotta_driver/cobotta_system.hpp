@@ -98,7 +98,8 @@ private:
   double resume_request_ = 0.0;
   Joints resume_start_rad_{};
   double held_state_ = 1.0;
-  double hold_done_state_ = 0.0;  // the hold_request answered by a fresh reading while held
+  double hold_done_state_ = 0.0;
+  double still_held_state_ = 0.0;  // 1 while the hand may move (what the board says)  // the hold_request answered by a fresh reading while held
   std::optional<double> hold_pending_;  // a hold_request taken, not yet answered
   Clock::time_point hold_taken_at_{};   // answered only by a reading handed out after this
   bool active_ = false;  // activated, and not deactivating

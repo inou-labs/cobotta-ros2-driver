@@ -149,6 +149,9 @@ TEST_F(CobottaHandTest, RefusesToLoadWithoutItsLimits)
   // Under 80 ms of not-busy is not still (HandBusyState ends about 40 ms early).
   EXPECT_EQ(init({{"hand_still_min_ms", "0"}}), CallbackReturn::ERROR);
   EXPECT_EQ(init({{"hand_still_min_ms", "79"}}), CallbackReturn::ERROR);
+  // A tolerance that cannot tell open from closed.
+  EXPECT_EQ(init({{"hand_width_tolerance_mm", "15"}}), CallbackReturn::ERROR);
+  EXPECT_EQ(init({{"hand_width_tolerance_mm", "0.04"}}), CallbackReturn::ERROR);  // < still width
 }
 
 TEST_F(CobottaHandTest, IsNotReadyUntilTwoReadsSayStill)
@@ -162,6 +165,20 @@ TEST_F(CobottaHandTest, IsNotReadyUntilTwoReadsSayStill)
   ASSERT_TRUE(ready());
   EXPECT_FALSE(board->hand_unsettled);
   EXPECT_NEAR(get("width_mm"), 29.91, 1e-9);
+}
+
+TEST_F(CobottaHandTest, ReadsTooFarApartAreNotAStillRun)
+{
+  // Every answer 80 ms late (inside call_timeout_ms): two calls a read, so reads come about
+  // 180 ms apart, more than 2 x hand_poll_ms + call_timeout_ms (140 ms). The fingers could have
+  // moved and come back in between: never ready.
+  fake.reply_delay_ms = 80;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_FALSE(cycle_until([&] {return get("status") == 1.0;}, 1500ms));
+  EXPECT_TRUE(board->hand_unsettled);
+  fake.reply_delay_ms = 0;
+  EXPECT_TRUE(ready());
 }
 
 TEST_F(CobottaHandTest, ReadsTheWidthOnTheControllerHandle)

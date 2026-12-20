@@ -202,6 +202,7 @@ std::vector<hardware_interface::StateInterface> CobottaSystem::export_state_inte
   out.emplace_back(kGpio, "held", &held_state_);
   out.emplace_back(kGpio, "faulted", &faulted_state_);
   out.emplace_back(kGpio, "hold_done", &hold_done_state_);
+  out.emplace_back(kGpio, "still_held", &still_held_state_);
   return out;
 }
 
@@ -410,6 +411,7 @@ bool CobottaSystem::finish_in_flight_blocking(std::string * why)
 CallbackReturn CobottaSystem::on_deactivate(const rclcpp_lifecycle::State &)
 {
   active_ = false;
+  still_held_state_ = 0.0;
   if (board_) {board_->arm_held = false;}
   // Any failure on the way out is a fault like one in the cycle: latched, and this instance is
   // not configured or activated again (whether the arm left slave mode is not known).
@@ -448,6 +450,7 @@ CallbackReturn CobottaSystem::on_shutdown(const rclcpp_lifecycle::State & s)
 CallbackReturn CobottaSystem::on_error(const rclcpp_lifecycle::State &)
 {
   active_ = false;
+  still_held_state_ = 0.0;
   if (board_) {board_->arm_held = false;}
   // The connection is already gone (raise_fault closed it). Nothing more is sent.
   link_.close();
@@ -462,6 +465,7 @@ void CobottaSystem::raise_fault(const std::string & why)
   faulted_ = true;
   faulted_state_ = 1.0;
   held_state_ = 0.0;  // not known
+  still_held_state_ = 0.0;
   if (board_) {board_->arm_held = false;}
   if (fault_.empty()) {fault_ = why;}
   link_.close();
@@ -478,7 +482,10 @@ void CobottaSystem::become(Mode mode)
   sent_for_mode_ = false;
   // The hand may move only while the arm is held and nothing toward entering has started.
   // Never true here: post_held() says so once a fresh reading finds the held arm still.
-  if (board_ && mode != Mode::kHeld) {board_->arm_held = false;}
+  if (mode != Mode::kHeld) {
+    still_held_state_ = 0.0;
+    if (board_) {board_->arm_held = false;}
+  }
   // 1 only where slave mode is known to be off: not while leaving or entering is in flight.
   held_state_ = mode == Mode::kHeld || mode == Mode::kCheckMotor || mode == Mode::kCheckErrors ||
     mode == Mode::kCheckPosition ? 1.0 : 0.0;
@@ -710,6 +717,8 @@ bool CobottaSystem::hand_lets_enter()
   // hand cannot start a move while this goes on to enter.
   board_->arm_held = false;
   if (config_.with_hand && !board_->hand_registered) {return false;}  // not configured yet
+  // A registered hand is believed only while its reads keep coming.
+  if (board_->hand_registered && steady_ns() >= board_->hand_fresh_until_ns) {return false;}
   return !board_->hand_unsettled;
 }
 
@@ -718,6 +727,7 @@ void CobottaSystem::post_held(Clock::time_point now)
   const bool held_and_still = active_ && !faulted_ && mode_ == Mode::kHeld &&
     this_cycle_reading_.has_value() && still_.still(config_, now);
   if (board_) {board_->arm_held = held_and_still;}
+  still_held_state_ = held_and_still ? 1.0 : 0.0;
   // A hold is answered by a reading taken after it, with the arm held and still (not by the held
   // flag alone, and not by this cycle's reading, which came before the request was seen).
   if (hold_pending_ && held_and_still && last_reading_at_ > hold_taken_at_) {

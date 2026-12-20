@@ -29,6 +29,9 @@ public:
   std::atomic<bool> hand_unsettled{false};
   // A hand component has configured for this COBOTTA (it never unregisters).
   std::atomic<bool> hand_registered{false};
+  // Until when (steady clock, ns) the hand's newest read counts as current: the hand's state is
+  // believed only while its reads keep coming (a stalled reader says nothing).
+  std::atomic<std::int64_t> hand_fresh_until_ns{0};
 
   void fault_hand(const std::string & why);
   bool hand_faulted() const {return hand_faulted_;}
@@ -40,6 +43,7 @@ private:
   std::string hand_fault_;
 };
 
+std::int64_t steady_ns();
 std::shared_ptr<Board> board_for(const std::string & robot_ip, std::uint16_t port);
 
 }  // namespace cobotta_driver

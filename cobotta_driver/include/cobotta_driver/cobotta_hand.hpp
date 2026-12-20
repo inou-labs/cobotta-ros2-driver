@@ -113,6 +113,7 @@ private:
     Clock::time_point at;
     double width_mm = 0.0;
     bool moving = false;
+    Clock::time_point run_last{};  // in a still run's first read: when the run was last read
   };
   struct Outcome
   {
@@ -137,6 +138,11 @@ private:
   // Still: not busy, and the width within hand_still_width_mm of `since`, for hand_still_min_ms.
   // `since` is the first read of that run (reset when busy or the width moves).
   bool settled(std::optional<Reading> & since, const Reading & r) const;
+  // The longest gap between two reads that still counts as one run (and as current).
+  std::chrono::milliseconds max_read_gap() const
+  {
+    return std::chrono::milliseconds(2 * config_.poll_ms + config_.call_timeout_ms);
+  }
   void publish(const Reading & r);
   void lose(const std::string & why);
   void settle_board();

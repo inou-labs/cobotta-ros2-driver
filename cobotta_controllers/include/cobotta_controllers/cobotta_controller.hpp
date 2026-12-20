@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include "cobotta_msgs/msg/hand_result.hpp"
 #include "cobotta_msgs/msg/hand_state.hpp"
@@ -37,6 +38,9 @@ std::string meaning_of(std::uint8_t code);
 class CobottaController : public controller_interface::ControllerInterface
 {
 public:
+  ~CobottaController() override;
+  controller_interface::CallbackReturn on_cleanup(
+    const rclcpp_lifecycle::State & previous_state) override;
   controller_interface::CallbackReturn on_init() override;
   controller_interface::InterfaceConfiguration command_interface_configuration() const override;
   controller_interface::InterfaceConfiguration state_interface_configuration() const override;
@@ -50,6 +54,7 @@ public:
     const rclcpp::Time & time, const rclcpp::Duration & period) override;
 
 private:
+  enum class Which {kMove, kGrip, kStop, kHold, kResume};
   // One request waiting for update() to write it and for the driver to answer.
   struct Slot
   {
@@ -67,16 +72,20 @@ private:
     double a = 0.0, b = 0.0;
     std::array<double, 6> start_rad{};
     cobotta_msgs::msg::HandResult result;
+    Which which = Which::kMove;
+    std::shared_ptr<rmw_request_id_t> header;  // the caller still to be answered (none: none)
+    std::chrono::steady_clock::time_point deadline{};
   };
 
-  cobotta_msgs::msg::HandResult ask_hand(int kind, double a, double b);
-  cobotta_msgs::msg::HandResult ask_stop();
-  // false: not written, or (hold) not held in time. `why` says which.
-  bool ask_arm(int kind, const std::array<double, 6> & start_rad, std::string * why);
-  // Waits for `slot` to be answered; resets it. false: timed out or deactivated.
-  bool wait(Slot & slot, std::uint64_t activation, std::chrono::milliseconds timeout,
-    std::unique_lock<std::mutex> & lock, cobotta_msgs::msg::HandResult * result,
-    bool keep_until_answered);
+  // A service call: refused at once, or put in its slot for update() and the responder.
+  void take(Which which, std::shared_ptr<rmw_request_id_t> header, double a, double b,
+    const std::array<double, 6> & start_rad);
+  void send(Which which, const std::shared_ptr<rmw_request_id_t> & header,
+    cobotta_msgs::msg::HandResult result, const std::string & why);
+  Slot & slot_of(Which which);
+  // Answers what is answered or past its deadline (its own thread, not the realtime loop).
+  void respond_loop();
+  void end_responder();
   double state(std::size_t index) const;
 
   std::string arm_, hand_;  // the GPIO names
@@ -92,6 +101,8 @@ private:
   double next_seq_ = 0.0, next_stop_ = 0.0, next_hold_ = 0.0, next_resume_ = 0.0;  // mutex_
   std::uint64_t activation_ = 0;  // mutex_
   std::atomic<bool> active_{false};
+  std::thread responder_;
+  bool responder_running_ = false;  // mutex_
 
   rclcpp::Service<cobotta_msgs::srv::HandMove>::SharedPtr move_;
   rclcpp::Service<cobotta_msgs::srv::HandGrip>::SharedPtr grip_;
