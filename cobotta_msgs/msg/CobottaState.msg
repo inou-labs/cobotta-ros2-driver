@@ -7,4 +7,4 @@ bool errors_known             # error_count を読めたか
 uint32 error_count            # GetCurErrorCount
 bool error_code_known         # error_code を読めたか（エラーが無ければ 0 で known）
 int64 error_code              # 一つ目の今のエラーの番号（GetCurErrorInfo）。無ければ 0。文はドライバのログに出る
-bool faulted                  # IO の返事を失った。ドライバ全体が止まっている
+bool faulted                  # IO の返事を失った。ドライバは指令を送るのをやめた（腕と手が物理的に止まったかは、このフラグでは言えない）

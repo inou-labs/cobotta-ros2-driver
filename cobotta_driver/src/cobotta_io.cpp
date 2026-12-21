@@ -312,6 +312,9 @@ CallbackReturn CobottaIo::on_error(const rclcpp_lifecycle::State &)
 
 void CobottaIo::lose(const std::string & why)
 {
+  // The board's fault first of all (before logging and closing): the arm and the hand stop sending
+  // as soon as they look.
+  if (board_) {board_->fault_io(why);}
   RCLCPP_ERROR(logger_, "FAULT: %s: whether an IO command is still queued in the controller is "
     "unknown. A person looks, power-cycles the controller and starts the driver again.",
     why.c_str());
@@ -323,8 +326,6 @@ void CobottaIo::lose(const std::string & why)
     // What was read before is not the state any more.
     motor_on_ = error_count_ = error_code_ = kNan;
   }
-  // The board's fault first, then busy cleared: the arm never sees "not busy, not faulted".
-  if (board_) {board_->fault_io(why);}
 }
 
 return_type CobottaIo::read(const rclcpp::Time &, const rclcpp::Duration &)
