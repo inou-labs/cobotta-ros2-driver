@@ -63,6 +63,7 @@ enum class IoResult : int
   kNotAllowed = 6,   // a write to an output not in io_writable_outputs
   kRefused = 7,      // the controller answered with an error, or an answer of the wrong shape
   kMismatch = 8,     // written, but read back different
+  kUnconfirmed = 9,  // written, but not read back: the driver faulted (the output is not known)
   kNoAnswer = 11,    // an answer was lost: the driver faulted
   kCancelled = 14,   // deactivated before it started
 };
@@ -141,6 +142,7 @@ private:
   double readings_ = 0.0;
   std::atomic<bool> faulted_{false};
   std::string fault_;
+  bool owns_io_ = false;  // this component is the one IO component of its COBOTTA (Board)
 };
 
 }  // namespace cobotta_driver

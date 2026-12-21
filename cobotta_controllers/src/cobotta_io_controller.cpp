@@ -54,6 +54,7 @@ std::string io_meaning_of(std::uint8_t code)
     case IoResult::NOT_ALLOWED: return "this output is not in io_writable_outputs";
     case IoResult::REFUSED: return "the controller refused it, or answered in the wrong shape";
     case IoResult::MISMATCH: return "written, but read back different";
+    case IoResult::UNCONFIRMED: return "written, but not read back: the driver stopped; a person looks at the output";
     case IoResult::NO_ANSWER: return "an answer was lost: the driver stopped; a person power-cycles the controller and starts it again";
     case IoResult::CANCELLED: return "not started: the IO was deactivated";
     case IoResult::NOT_ANSWERED_BY_HARDWARE: return "the hardware did not answer in time (or this controller is not active); whether it ran is unknown";
@@ -315,6 +316,8 @@ controller_interface::return_type CobottaIoController::update(
           put(command_interfaces_[kValue], slot_.value))
         {
           slot_.written = put(command_interfaces_[kSeq], slot_.seq);
+          // Followed until the hardware answers it, whatever happens to the slot.
+          in_hardware_ = in_hardware_ || slot_.written;
         }
       } else if (state(kDone) == slot_.seq) {
         const double code = state(kResult);

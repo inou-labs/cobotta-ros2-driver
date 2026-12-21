@@ -41,6 +41,8 @@ public:
 
   // An output being written and read back (CobottaIo).
   std::atomic<bool> io_busy{false};
+  // An IO component has taken this COBOTTA (one at most: only it clears io_busy).
+  std::atomic<bool> io_registered{false};
 
   void fault_hand(const std::string & why);
   bool hand_faulted() const {return hand_faulted_;}

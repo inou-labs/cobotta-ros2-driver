@@ -7,6 +7,7 @@ uint8 ARM_NOT_HELD = 4        # 書き込みのとき、腕がスレーブモー
 uint8 NOT_ALLOWED = 6         # 書き込みのとき、その出力が io_writable_outputs に無い
 uint8 REFUSED = 7             # コントローラがエラーで返した、または答えの形が違った
 uint8 MISMATCH = 8            # 書いたが、読み返した値が違った
+uint8 UNCONFIRMED = 9         # 書いたが、読み返せなかった。ドライバは止まった（出力の今は分からない。人が見る）
 uint8 NO_ANSWER = 11          # 返事が無くなった。ドライバは止まった（人が電源を入れ直す）
 uint8 CANCELLED = 14          # deactivate されて、始めていない
 uint8 NOT_ANSWERED_BY_HARDWARE = 100  # ハードウェアが時間内に答えなかった（このコントローラが動いていない場合も）。走ったかは分からない

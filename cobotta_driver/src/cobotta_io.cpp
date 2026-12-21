@@ -27,10 +27,15 @@ bool new_seq(double value, double last)
          value <= kLargestSeq;
 }
 
-// One whole number that is not a BOOL (a BOOL where a number belongs is a wrong answer).
+// One whole number of an integer type (a BOOL or a float where an integer belongs is a wrong
+// answer), within 32 bits.
 std::optional<double> one_whole(const bcap::Reply & reply)
 {
-  if (reply.values.size() != 1 || reply.values[0].array || reply.values[0].vt == bcap::kBool) {
+  if (reply.values.size() != 1 || reply.values[0].array) {return std::nullopt;}
+  const auto vt = reply.values[0].vt;
+  if (vt != bcap::kI2 && vt != bcap::kI4 && vt != bcap::kUi1 && vt != bcap::kUi2 &&
+    vt != bcap::kUi4)
+  {
     return std::nullopt;
   }
   auto n = bcap::numbers_of(reply.values[0]);
@@ -63,9 +68,17 @@ std::optional<double> first_number(const bcap::Reply & reply)
     if (v.variants.empty()) {return std::nullopt;}
     first = &v.variants[0];
   }
-  if (first->vt == bcap::kBool || first->vt == bcap::kBstr) {return std::nullopt;}
+  if (first->array || (first->vt != bcap::kI2 && first->vt != bcap::kI4 &&
+    first->vt != bcap::kUi2 && first->vt != bcap::kUi4))
+  {
+    return std::nullopt;
+  }
   auto n = bcap::numbers_of(*first);
-  if (!n || n->empty() || !std::isfinite((*n)[0])) {return std::nullopt;}
+  if (!n || n->size() != 1 || !std::isfinite((*n)[0]) || (*n)[0] != std::floor((*n)[0]) ||
+    (*n)[0] < -2147483648.0 || (*n)[0] > 4294967295.0)
+  {
+    return std::nullopt;
+  }
   return (*n)[0];
 }
 }  // namespace
@@ -74,7 +87,10 @@ CobottaIo::~CobottaIo()
 {
   end_worker();
   link_.close();
-  if (board_) {board_->io_busy = false;}
+  if (board_ && owns_io_) {
+    board_->io_busy = false;
+    board_->io_registered = false;
+  }
 }
 
 CallbackReturn CobottaIo::on_init(const hardware_interface::HardwareInfo & info)
@@ -151,6 +167,15 @@ CallbackReturn CobottaIo::on_configure(const rclcpp_lifecycle::State &)
     return CallbackReturn::FAILURE;
   }
   board_ = board_for(config_.robot_ip, config_.port);
+  if (!owns_io_) {
+    // One IO component per COBOTTA: io_busy has one owner.
+    if (board_->io_registered.exchange(true)) {
+      RCLCPP_ERROR(logger_, "Another IO component already drives %s:%u", config_.robot_ip.c_str(),
+        config_.port);
+      return CallbackReturn::FAILURE;
+    }
+    owns_io_ = true;
+  }
   std::string why;
   if (!link_.connect(config_.robot_ip, config_.port, config_.connect_timeout_ms, &why)) {
     RCLCPP_ERROR(logger_, "b-CAP %s:%u: %s", config_.robot_ip.c_str(), config_.port, why.c_str());
@@ -267,7 +292,7 @@ CallbackReturn CobottaIo::on_error(const rclcpp_lifecycle::State &)
 {
   end_worker();
   link_.close();
-  if (board_) {board_->io_busy = false;}
+  if (board_ && owns_io_) {board_->io_busy = false;}
   return CallbackReturn::SUCCESS;
 }
 
@@ -304,7 +329,9 @@ return_type CobottaIo::write(const rclcpp::Time &, const rclcpp::Duration &)
 {
   if (!new_seq(seq_command_, last_seq_seen_)) {return return_type::OK;}
   last_seq_seen_ = seq_command_;
-  Request r{seq_command_, static_cast<int>(kind_command_), number_command_, value_command_};
+  // Exactly 1 or 2 (2.5 is not a write; NaN and the like are not cast).
+  const int kind = kind_command_ == 1.0 ? kRead : kind_command_ == 2.0 ? kWrite : 0;
+  Request r{seq_command_, kind, number_command_, value_command_};
   bool wake = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -400,26 +427,38 @@ CobottaIo::Outcome CobottaIo::run(const Request & request)
   auto variable = handle_of(r);
   if (!variable) {return Outcome{IoResult::kRefused, kNan};}
   const bool want = request.value == 1.0;
+  auto release = [&]() {
+      if (faulted_) {return;}
+      IoResult ignored = IoResult::kNone;
+      call(bcap::kVariableRelease, {bcap::ui4(*variable)}, &r, &ignored);
+    };
+  // The arm looked at again right before writing (it may have faulted or stopped vouching while
+  // the variable was asked for).
+  if (!board_->arm_present || !board_->arm_held || steady_ns() >= board_->arm_held_until_ns) {
+    release();
+    return Outcome{IoResult::kArmNotHeld, kNan};
+  }
   RCLCPP_INFO(logger_, "IO request %.0f: writing IO%d = %d", request.seq, number, want ? 1 : 0);
-  Outcome out{IoResult::kRefused, kNan};
-  if (call(bcap::kVariablePutValue, {bcap::ui4(*variable), bcap::boolean(want)}, &r, &failure) &&
-    call(bcap::kVariableGetValue, {bcap::ui4(*variable)}, &r, &failure))
+  if (!call(bcap::kVariablePutValue, {bcap::ui4(*variable), bcap::boolean(want)}, &r, &failure)) {
+    release();
+    if (faulted_) {return Outcome{IoResult::kNoAnswer, kNan};}
+    return Outcome{failure, kNan};
+  }
+  Outcome out{IoResult::kUnconfirmed, kNan};
+  if (call(bcap::kVariableGetValue, {bcap::ui4(*variable)}, &r, &failure) &&
+    r.values.size() == 1 && !r.values[0].array && r.values[0].vt == bcap::kBool &&
+    r.values[0].numbers.size() == 1)
   {
-    if (r.values.size() == 1 && !r.values[0].array && r.values[0].vt == bcap::kBool &&
-      r.values[0].numbers.size() == 1)
-    {
-      const bool read_back = r.values[0].numbers[0] != 0.0;
-      out = Outcome{read_back == want ? IoResult::kDone : IoResult::kMismatch,
-        read_back ? 1.0 : 0.0};
-    }
-  } else {
-    out.result = failure;
+    const bool read_back = r.values[0].numbers[0] != 0.0;
+    out = Outcome{read_back == want ? IoResult::kDone : IoResult::kMismatch,
+      read_back ? 1.0 : 0.0};
+  } else if (!faulted_) {
+    // Written, and what the output is now is not known: latched like a lost answer (the arm does
+    // not enter slave mode on an output nobody read back).
+    lose("IO" + std::to_string(number) + " was written but could not be read back");
   }
-  if (!faulted_) {
-    IoResult ignored = IoResult::kNone;
-    call(bcap::kVariableRelease, {bcap::ui4(*variable)}, &r, &ignored);
-  }
-  if (faulted_) {return Outcome{IoResult::kNoAnswer, kNan};}
+  release();
+  if (faulted_ && out.result != IoResult::kUnconfirmed) {return Outcome{IoResult::kNoAnswer, kNan};}
   RCLCPP_INFO(logger_, "IO request %.0f: result %d, read back %.0f", request.seq,
     static_cast<int>(out.result), out.value);
   return out;
@@ -466,14 +505,16 @@ void CobottaIo::read_state()
   if (std::isfinite(code) && code != 0.0 && code != previous_code) {
     std::string text = "(no description)";
     if (call(bcap::kControllerExecute, {bcap::ui4(controller_handle_),
-        bcap::bstr(kErrorDescriptionCommand), bcap::i4(static_cast<std::int32_t>(code))}, &r,
+        bcap::bstr(kErrorDescriptionCommand),
+        bcap::i4(static_cast<std::int32_t>(static_cast<std::uint32_t>(static_cast<std::int64_t>(code))))}, &r,
         &failure) && r.values.size() == 1 && r.values[0].vt == bcap::kBstr &&
       !r.values[0].strings.empty())
     {
       text = r.values[0].strings[0];
     }
     RCLCPP_WARN(logger_, "Controller error %s: %s",
-      bcap::hresult_text(static_cast<std::int32_t>(code)).c_str(), text.c_str());
+      bcap::hresult_text(static_cast<std::int32_t>(static_cast<std::uint32_t>(
+        static_cast<std::int64_t>(code)))).c_str(), text.c_str());
   }
 }
 

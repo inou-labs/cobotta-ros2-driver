@@ -339,6 +339,7 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
       }
     case bcap::kControllerGetVariable: {
         const std::string name = command_of();
+        ++io_variables_asked;
         if (refuse_io || name.rfind("IO", 0) != 0 || name.size() < 3) {return fail();}
         std::lock_guard<std::mutex> lock(mutex_);
         const std::uint32_t h = next_variable_++;
@@ -357,7 +358,10 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
           variables_.erase(it);
           return ok();
         }
-        if (func == bcap::kVariableGetValue) {return ok({bcap::boolean(io_[it->second])});}
+        if (func == bcap::kVariableGetValue) {
+          if (refuse_io_read_after_write && io_writes_ > 0) {return fail();}
+          return ok({bcap::boolean(io_[it->second])});
+        }
         if (request.values.size() < 2 || request.values[1].vt != bcap::kBool) {return fail();}
         ++io_writes_;
         if (!ignore_io_write) {io_[it->second] = request.values[1].numbers.at(0) != 0.0;}

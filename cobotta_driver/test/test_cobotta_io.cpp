@@ -98,7 +98,7 @@ protected:
   }
 
   // One request; its IoResult code (-1: no answer in time).
-  int request(int kind, double number, double value = 0.0)
+  int request(double kind, double number, double value = 0.0)
   {
     seq += 1.0;
     set("request_kind", kind);
@@ -189,6 +189,56 @@ TEST_F(CobottaIoTest, DoesNotWriteUnlessTheArmIsHeld)
   EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kArmNotHeld));
   EXPECT_EQ(fake.io_writes(), 0u);
   EXPECT_FALSE(board->io_busy);
+}
+
+TEST_F(CobottaIoTest, LooksAtTheArmAgainRightBeforeWriting)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.reply_delay_ms = 60;  // answers come late (inside call_timeout_ms)
+  std::thread arm_goes([&] {
+      // After the first look (the variable is being asked for), before the write.
+      while (fake.io_variables_asked.load() == 0) {std::this_thread::sleep_for(1ms);}
+      board->arm_held = false;
+    });
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kArmNotHeld));
+  arm_goes.join();
+  EXPECT_EQ(fake.io_writes(), 0u);
+}
+
+TEST_F(CobottaIoTest, AWriteNotReadBackFaults)
+{
+  fake.refuse_io_read_after_write = true;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kUnconfirmed));
+  EXPECT_EQ(get("faulted"), 1.0);
+  EXPECT_TRUE(board->io_faulted());
+}
+
+TEST_F(CobottaIoTest, OnlyOneIoComponentPerCobotta)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  CobottaIo second;
+  ASSERT_EQ(second.on_init(io_description(io_params(fake.port()))), CallbackReturn::SUCCESS);
+  EXPECT_EQ(second.on_configure(lifecycle), CallbackReturn::FAILURE);
+  // The first one's busy flag is its own: the second one going away does not clear it.
+  board->io_busy = true;
+  {
+    CobottaIo third;
+    ASSERT_EQ(third.on_init(io_description(io_params(fake.port()))), CallbackReturn::SUCCESS);
+  }
+  EXPECT_TRUE(board->io_busy);
+  board->io_busy = false;
+}
+
+TEST_F(CobottaIoTest, AKindThatIsNotWholeIsInvalid)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(2.5, 25, 1.0), code(IoResult::kInvalid));
+  EXPECT_EQ(fake.io_writes(), 0u);
 }
 
 TEST_F(CobottaIoTest, AWriteThatDoesNotTakeIsAMismatch)
