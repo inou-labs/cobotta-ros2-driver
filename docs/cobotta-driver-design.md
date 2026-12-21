@@ -183,6 +183,13 @@ NaN の読みは、監督ノードが静止と数えない（今の監督ノー�
     `closing_speed_set_on_pendant_mm_s` と同じく、ペンダントに設定した値を設定 `hand_grip_speed_on_pendant_mm_s` に書き、
     それが `hand_max_speed_mm_s` を超えるか、書いていなければ `~/hand/grip` を断る（ペンダントの値を読む文は無いので、
     書いた値が本当かは人が確かめる）。
+  - **`~/hand/move` は開く向きだけ**（2026-12-21、`inou-robot-studio-ros2` の PR #36 の Codex 6回目）：`HandMoveA` は
+    力の上限を取らないので、閉じる向きでは掴んだ物を押しつぶしうる。送るのと同じ一続きの手順（`send_mutex_` の中）で
+    `HandCurPos`・`HandBusyState` を、移動の終わりと同じ静止の決まり（`hand_still_min_ms` 以上離れた2回の読み）で読み直し、
+    静止を読めなければ `not_ready`。腕の保持・停止の依頼・読みの新しさは、その読みの**後**、送る直前に見る（Codex、ドライバの PR #6）。頼んだ幅が読んだ幅の `hand_width_tolerance_mm`
+    の内なら送らずに `done`（もうそこにいる。読みが最大幅より広く出たときに、最大幅への移動が閉じないように）、
+    読んだ幅より狭ければ送らずに `would_close`。閉じるのは `~/hand/grip`（力の上限を取る `HandMoveH`）だけ。
+    読んでから送るまでの間に人が指を閉じる方へ動かす隙は残る（ペンダントの操作。読みは送る直前の1回）。
   - **終わりの判定**：`~/hand/move` は、`HandBusyState` が動いていないと言い、`HandCurPos` が頼んだ幅から
     `hand_width_tolerance_mm` の内なら着いた。内でなく止まっていれば `blocked`（途中で何かに当たった）で、手は
     「分からない」にし、人が見るまで次の手の動きと腕の軌道を断る。`~/hand/grip` は、閉じきる幅より手前で止まれば

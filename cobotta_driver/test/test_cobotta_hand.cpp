@@ -457,7 +457,7 @@ TEST_F(CobottaHandTest, ASlowMoveWhoseBusyEndsEarlyIsNotDoneBeforeTheFingersStop
   // 1 % (0.47 mm/s): two reads 20 ms apart differ by 0.01 mm, inside hand_still_width_mm, while
   // HandBusyState is already false 40 ms before the fingers stop.
   fake.hand_busy_ends_early_ms = 40;
-  fake.set_hand_width_mm(29.81);  // a move only opens: 0.1 mm wider at 1 %
+  fake.set_hand_width_mm(27.91);  // a move only opens: 2 mm wider (past the tolerance) at 1 %
   ASSERT_EQ(init({{"hand_settle_ms", "0"}}), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
@@ -469,6 +469,7 @@ TEST_F(CobottaHandTest, ASlowMoveWhoseBusyEndsEarlyIsNotDoneBeforeTheFingersStop
   ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
   EXPECT_FALSE(fake.hand_moving());  // answered only once the fingers have stopped
   EXPECT_EQ(get("request_result"), code(HandResult::kDone));
+  EXPECT_EQ(fake.count("HandMoveA"), 1u);  // it moved: not done without sending
 }
 
 TEST_F(CobottaHandTest, AnIoFaultStopsMoves)
@@ -893,15 +894,64 @@ TEST_F(CobottaHandTest, AMoveWithinTheToleranceOfTheWidthReadNowIsDoneWithoutSen
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
 }
 
-TEST_F(CobottaHandTest, TheDirectionIsReadRightBeforeSendingNotFromAnOlderRead)
+TEST_F(CobottaHandTest, AWidthChangedRightBeforeTheRequestNeverLetsAClosingMoveBeSent)
 {
   fake.set_hand_width_mm(5.0);
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
-  // Widened by something the driver did not do, too slowly to be seen between polls: the read in
-  // the sending step finds it, and a move to 10 mm would close.
+  // Widened by something the driver did not do, right before the request. Whether the poll or the
+  // sending step reads it first is not controlled: either way the 10 mm move is not sent (the poll
+  // takes ready away; the sending step finds it narrower than the width read still now).
   fake.set_hand_width_mm(20.0);
-  EXPECT_EQ(request(kMove, 10.0, 20.0), code(HandResult::kWouldClose));
+  const int r = request(kMove, 10.0, 20.0);
+  EXPECT_TRUE(r == code(HandResult::kWouldClose) || r == code(HandResult::kNotReady)) << r;
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
+}
+
+TEST_F(CobottaHandTest, AStopTakenWhileTheWidthIsReadBeforeAMoveCancelsIt)
+{
+  fake.set_hand_width_mm(0.0);
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  fake.reply_delay_ms = 30;  // the reads in the sending step take a while
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 20.0);
+  set("request_speed_mm_s", 20.0);
+  set("request_seq", seq);
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  rclcpp::Duration period(0, 8000000);
+  hw->write(time, period);
+  std::this_thread::sleep_for(40ms);  // in the middle of the reads
+  set("stop_seq", 1.0);
+  hw->write(time, period);
+  fake.reply_delay_ms = 0;
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kCancelled));
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
+}
+
+TEST_F(CobottaHandTest, AnArmLostWhileTheWidthIsReadBeforeAMoveRefusesIt)
+{
+  fake.set_hand_width_mm(0.0);
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  fake.reply_delay_ms = 30;
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 20.0);
+  set("request_speed_mm_s", 20.0);
+  set("request_seq", seq);
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  rclcpp::Duration period(0, 8000000);
+  hw->write(time, period);
+  std::this_thread::sleep_for(40ms);
+  board->arm_held = false;  // the arm faulted while the width was read
+  fake.reply_delay_ms = 0;
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kArmNotHeld));
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
 }

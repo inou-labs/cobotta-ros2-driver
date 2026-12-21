@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 #include "pluginlib/class_list_macros.hpp"
 
@@ -694,6 +695,38 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
     // it means the move is never sent; one after it finds the fingers moving and stops them. The
     // arm and this hand's reads are looked at here too, right before sending.
     std::lock_guard<std::mutex> sending(send_mutex_);
+    std::optional<Reading> now_read;
+    if (request.kind == kMove) {
+      // A move only opens (HandMoveA takes no force ceiling). The width that decides it is read
+      // here, in the sending step, and read still (two reads hand_still_min_ms apart, as the end
+      // of a move is judged), so neither an older read nor one taken while the fingers still
+      // drift decides the direction. The arm, the stop and the freshness are looked at after it.
+      const auto until = Clock::now() + std::chrono::milliseconds(config_.still_min_ms) +
+        2 * max_read_gap();
+      std::optional<Reading> since;
+      while (true) {
+        auto r = read_hand();
+        if (!r) {return Outcome{HandResult::kNoAnswer, kNan};}
+        publish(*r);
+        if (settled(since, *r)) {
+          now_read = r;
+          // This thread does not poll while it runs a request: the still read is a current read.
+          std::lock_guard<std::mutex> lock(mutex_);
+          board_->hand_fresh_until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            (r->at + max_read_gap()).time_since_epoch()).count();
+          break;
+        }
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (!running_ || stop_pending_) {return Outcome{HandResult::kCancelled, kNan};}
+          if (r->moving || Clock::now() > until) {
+            status_ = HandStatus::kUnknown;
+            return Outcome{HandResult::kNotReady, kNan};
+          }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(config_.poll_ms));
+      }
+    }
     {
       std::lock_guard<std::mutex> lock(mutex_);
       if (!running_ || stop_pending_) {return Outcome{HandResult::kCancelled, kNan};}
@@ -708,18 +741,8 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
         return Outcome{HandResult::kNotReady, kNan};
       }
     }
-    if (request.kind == kMove) {
-      // A move only opens (HandMoveA takes no force ceiling): the width is read here, in the same
-      // step as sending, so no older reading decides the direction. Within the tolerance it is
-      // already there and nothing is sent.
-      auto now_read = read_hand();
-      if (!now_read) {return Outcome{HandResult::kNoAnswer, kNan};}
-      publish(*now_read);
-      if (now_read->moving) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        status_ = HandStatus::kUnknown;
-        return Outcome{HandResult::kNotReady, kNan};
-      }
+    if (now_read) {
+      // Within the tolerance it is already there: nothing is sent.
       if (std::fabs(now_read->width_mm - request.width_mm) <= config_.width_tolerance_mm) {
         return Outcome{HandResult::kDone, now_read->width_mm};
       }
