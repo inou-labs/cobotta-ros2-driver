@@ -232,6 +232,7 @@ TEST_F(CobottaHandTest, DoesNotSayReadyOnStaleReads)
 
 TEST_F(CobottaHandTest, MovesRightAfterAStopOnAStillHand)
 {
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
@@ -264,13 +265,14 @@ TEST_F(CobottaHandTest, AMoveAfterAStopNotYetDoneIsBusy)
 
 TEST_F(CobottaHandTest, StopsWhenTheArmIsNoLongerHeld)
 {
-  fake.hand_full_speed_mm_s = 5.0;  // slow: about 6 s to close
+  fake.hand_full_speed_mm_s = 5.0;  // slow: about 6 s to open
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
   seq += 1.0;
   set("request_kind", kMove);
-  set("request_width_mm", 0.0);
+  set("request_width_mm", 29.91);
   set("request_speed_mm_s", 47.0);
   set("request_seq", seq);
   ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
@@ -278,7 +280,7 @@ TEST_F(CobottaHandTest, StopsWhenTheArmIsNoLongerHeld)
   ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}, 3000ms));
   EXPECT_EQ(get("request_result"), code(HandResult::kStopped));
   EXPECT_GE(fake.count("HandStop"), 1u);
-  EXPECT_GT(get("request_width_mm"), 15.0);
+  EXPECT_LT(get("request_width_mm"), 15.0);
 }
 
 TEST_F(CobottaHandTest, DoesNotStartOnAStaleRead)
@@ -331,6 +333,7 @@ TEST_F(CobottaHandTest, ReadsTheWidthOnTheControllerHandle)
 
 TEST_F(CobottaHandTest, SendsAMoveAsWidthWholePercentAndNext)
 {
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
@@ -420,6 +423,7 @@ TEST_F(CobottaHandTest, DoesNotMoveUnlessTheArmIsHeld)
 
 TEST_F(CobottaHandTest, SaysUnsettledWhileItMoves)
 {
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
@@ -439,12 +443,13 @@ TEST_F(CobottaHandTest, ABusyEndBeforeTheFingersStopIsNotTakenAsArrival)
 {
   // 2026-11-02: HandBusyState went false about 40 ms before the fingers stopped, 0.7-1.0 mm short.
   fake.hand_busy_ends_early_ms = 40;
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init({{"hand_settle_ms", "0"}}), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
-  EXPECT_EQ(request(kMove, 5.0, 47.0), code(HandResult::kDone));
+  EXPECT_EQ(request(kMove, 25.0, 47.0), code(HandResult::kDone));
   // Judged on two still reads, not on the first not-busy one.
-  EXPECT_NEAR(get("request_width_mm"), 5.0, 0.05);
+  EXPECT_NEAR(get("request_width_mm"), 25.0, 0.05);
 }
 
 TEST_F(CobottaHandTest, ASlowMoveWhoseBusyEndsEarlyIsNotDoneBeforeTheFingersStop)
@@ -452,12 +457,13 @@ TEST_F(CobottaHandTest, ASlowMoveWhoseBusyEndsEarlyIsNotDoneBeforeTheFingersStop
   // 1 % (0.47 mm/s): two reads 20 ms apart differ by 0.01 mm, inside hand_still_width_mm, while
   // HandBusyState is already false 40 ms before the fingers stop.
   fake.hand_busy_ends_early_ms = 40;
+  fake.set_hand_width_mm(29.81);  // a move only opens: 0.1 mm wider at 1 %
   ASSERT_EQ(init({{"hand_settle_ms", "0"}}), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
   seq += 1.0;
   set("request_kind", kMove);
-  set("request_width_mm", 29.81);
+  set("request_width_mm", 29.91);
   set("request_speed_mm_s", 0.47);
   set("request_seq", seq);
   ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
@@ -495,10 +501,11 @@ TEST_F(CobottaHandTest, AWidthTheHandCannotHaveFaults)
 TEST_F(CobottaHandTest, AMoveThatStopsShortIsBlockedAndStaysBlocked)
 {
   fake.hand_object_mm = 12.0;
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
-  EXPECT_EQ(request(kMove, 5.0, 47.0), code(HandResult::kBlocked));
+  EXPECT_EQ(request(kMove, 25.0, 47.0), code(HandResult::kBlocked));
   EXPECT_NEAR(get("request_width_mm"), 12.0, 0.05);
   EXPECT_EQ(get("status"), 2.0);
   EXPECT_TRUE(board->hand_unsettled);  // the arm does not enter either
@@ -521,13 +528,14 @@ TEST_F(CobottaHandTest, AGripThatStopsBeforeClosedHoldsSomething)
 
 TEST_F(CobottaHandTest, AStopIsTakenDuringAMoveAndEndsItStopped)
 {
-  fake.hand_full_speed_mm_s = 10.0;  // 29.91 -> 0 at 100 %: about 3 s
+  fake.hand_full_speed_mm_s = 10.0;  // 0 -> 29.91 at 100 %: about 3 s
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
   seq += 1.0;
   set("request_kind", kMove);
-  set("request_width_mm", 0.0);
+  set("request_width_mm", 29.91);
   set("request_speed_mm_s", 47.0);
   set("request_seq", seq);
   ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
@@ -538,7 +546,7 @@ TEST_F(CobottaHandTest, AStopIsTakenDuringAMoveAndEndsItStopped)
   ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
   EXPECT_EQ(get("request_result"), code(HandResult::kStopped));
   EXPECT_EQ(get("stop_result"), code(HandResult::kDone));
-  EXPECT_GT(get("request_width_mm"), 5.0);
+  EXPECT_LT(get("request_width_mm"), 25.0);
   EXPECT_FALSE(fake.hand_moving());
   // Taken during a move: still known (it read still afterwards).
   EXPECT_EQ(get("status"), 1.0);
@@ -547,6 +555,7 @@ TEST_F(CobottaHandTest, AStopIsTakenDuringAMoveAndEndsItStopped)
 TEST_F(CobottaHandTest, ASecondRequestWhileOneRunsIsBusyAndNotSent)
 {
   fake.hand_full_speed_mm_s = 10.0;
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
@@ -565,11 +574,12 @@ TEST_F(CobottaHandTest, ASecondRequestWhileOneRunsIsBusyAndNotSent)
 
 TEST_F(CobottaHandTest, ATimedOutRequestIsToldToStop)
 {
-  fake.hand_full_speed_mm_s = 5.0;  // 29.91 -> 0: about 6 s
+  fake.hand_full_speed_mm_s = 5.0;  // 0 -> 29.91: about 6 s
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init({{"hand_motion_timeout_ms", "800"}}), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
-  EXPECT_EQ(request(kMove, 0.0, 47.0), code(HandResult::kTimedOut));
+  EXPECT_EQ(request(kMove, 29.91, 47.0), code(HandResult::kTimedOut));
   EXPECT_GE(fake.count("HandStop"), 1u);
   EXPECT_EQ(get("status"), 2.0);  // still BLOCKED
 }
@@ -577,6 +587,7 @@ TEST_F(CobottaHandTest, ATimedOutRequestIsToldToStop)
 TEST_F(CobottaHandTest, TheAnswerNumberNeverGoesBack)
 {
   fake.hand_full_speed_mm_s = 10.0;
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
@@ -611,14 +622,15 @@ TEST_F(CobottaHandTest, ASlowDriftTakesReadyAway)
 
 TEST_F(CobottaHandTest, AStopThatDoesNotStopTheFingersIsNotDone)
 {
-  fake.hand_full_speed_mm_s = 5.0;  // 29.91 -> 0: about 6 s
+  fake.hand_full_speed_mm_s = 5.0;  // 0 -> 29.91: about 6 s
   fake.ignore_hand_stop = true;
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init({{"hand_motion_timeout_ms", "800"}}), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
   seq += 1.0;
   set("request_kind", kMove);
-  set("request_width_mm", 0.0);
+  set("request_width_mm", 29.91);
   set("request_speed_mm_s", 47.0);
   set("request_seq", seq);
   ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
@@ -668,6 +680,7 @@ TEST_F(CobottaHandTest, MovingWithoutARequestIsNotReadyAgainUntilStill)
 TEST_F(CobottaHandTest, ALostAnswerFaultsTheHandAndTheArm)
 {
   fake.swallow("HandMoveA");
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
@@ -691,6 +704,7 @@ TEST_F(CobottaHandTest, ALostAnswerFaultsTheHandAndTheArm)
 TEST_F(CobottaHandTest, AStopWaitingWhenTheAnswerIsLostIsAnsweredAndTheThreadEnds)
 {
   fake.swallow("HandMoveA");
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
@@ -727,6 +741,7 @@ TEST_F(CobottaHandTest, AGoneHandIsNotStillForTheArm)
 TEST_F(CobottaHandTest, ARefusedMoveIsRefusedNotAFault)
 {
   fake.refuse_hand = true;
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
@@ -779,6 +794,7 @@ TEST_F(CobottaHandTest, WithAHandTheArmDoesNotEnterBeforeTheHandIsConfigured)
 
 TEST_F(CobottaHandTest, TheArmStartsHeldWhileTheHandIsNotKnownAndFaultsWithIt)
 {
+  fake.set_hand_width_mm(0.0);  // closed: a move only opens
   board->arm_present = false;
   board->arm_held = false;
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
@@ -850,4 +866,42 @@ TEST_F(CobottaHandTest, ADeactivatedArmIsNotHeldForTheHand)
     EXPECT_FALSE(board->arm_held);
   }
   arm.reset();
+}
+
+TEST_F(CobottaHandTest, AMoveNarrowerThanTheWidthReadNowIsNotSent)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  // Open (29.91): HandMoveA takes no force ceiling, so a narrower width is never sent.
+  EXPECT_EQ(request(kMove, 10.0, 20.0), code(HandResult::kWouldClose));
+  EXPECT_NEAR(get("request_width_mm"), 29.91, 0.05);
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
+  EXPECT_EQ(get("status"), 1.0);  // nothing moved: still ready
+}
+
+TEST_F(CobottaHandTest, AMoveWithinTheToleranceOfTheWidthReadNowIsDoneWithoutSending)
+{
+  // Read wider than the widest width a move may ask (within the read tolerance): a move to the
+  // widest width would close by the difference; it is already there and nothing is sent.
+  fake.set_hand_width_mm(30.5);
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  EXPECT_EQ(request(kMove, 29.91, 20.0), code(HandResult::kDone));
+  EXPECT_NEAR(get("request_width_mm"), 30.5, 0.05);
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
+}
+
+TEST_F(CobottaHandTest, TheDirectionIsReadRightBeforeSendingNotFromAnOlderRead)
+{
+  fake.set_hand_width_mm(5.0);
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  // Widened by something the driver did not do, too slowly to be seen between polls: the read in
+  // the sending step finds it, and a move to 10 mm would close.
+  fake.set_hand_width_mm(20.0);
+  EXPECT_EQ(request(kMove, 10.0, 20.0), code(HandResult::kWouldClose));
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
 }

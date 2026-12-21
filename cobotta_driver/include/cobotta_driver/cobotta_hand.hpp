@@ -69,6 +69,7 @@ enum class HandResult : int
   kTimedOut = 12,     // not still within hand_motion_timeout_ms (status blocked)
   kStopped = 13,      // a stop came during it; it is at rest where it stopped
   kCancelled = 14,    // the hand was deactivated before it finished
+  kWouldClose = 15,   // a move narrower than the width read right before sending: not sent
 };
 
 enum class HandStatus : int {kUnknown = 0, kReady = 1, kBlocked = 2};

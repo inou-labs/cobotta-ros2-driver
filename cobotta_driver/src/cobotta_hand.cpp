@@ -708,6 +708,27 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
         return Outcome{HandResult::kNotReady, kNan};
       }
     }
+    if (request.kind == kMove) {
+      // A move only opens (HandMoveA takes no force ceiling): the width is read here, in the same
+      // step as sending, so no older reading decides the direction. Within the tolerance it is
+      // already there and nothing is sent.
+      auto now_read = read_hand();
+      if (!now_read) {return Outcome{HandResult::kNoAnswer, kNan};}
+      publish(*now_read);
+      if (now_read->moving) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        status_ = HandStatus::kUnknown;
+        return Outcome{HandResult::kNotReady, kNan};
+      }
+      if (std::fabs(now_read->width_mm - request.width_mm) <= config_.width_tolerance_mm) {
+        return Outcome{HandResult::kDone, now_read->width_mm};
+      }
+      if (request.width_mm < now_read->width_mm) {
+        RCLCPP_WARN(logger_, "Hand request %.0f: %.2f mm is narrower than %.2f mm read now: not sent",
+          request.seq, request.width_mm, now_read->width_mm);
+        return Outcome{HandResult::kWouldClose, now_read->width_mm};
+      }
+    }
     RCLCPP_INFO(logger_, "Hand request %.0f: sending %s %s", request.seq, name.c_str(),
       request.kind == kMove ?
       ("width " + std::to_string(request.width_mm) + " mm at " +

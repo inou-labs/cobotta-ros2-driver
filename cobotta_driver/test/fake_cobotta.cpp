@@ -294,6 +294,8 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
               const double object = hand_object_mm;
               // Closing onto something: stops at it.
               if (object >= 0.0 && to_mm < object && hand_width_mm_ >= object) {to_mm = object;}
+              // Opening onto something (held from inside, say): stops at it too.
+              if (object >= 0.0 && to_mm > object && hand_width_mm_ <= object) {to_mm = object;}
               hand_from_mm_ = hand_width_mm_;
               hand_to_mm_ = to_mm;
               hand_speed_mm_s_ = speed;
