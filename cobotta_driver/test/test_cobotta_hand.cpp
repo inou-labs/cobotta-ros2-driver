@@ -1109,3 +1109,36 @@ TEST_F(CobottaHandTest, AfterAClosingStopStillnessIsReadOnlyFromReadsAfterTheSto
   for (std::size_t i = last_stop + 1; i < all.size(); ++i) {reads_after += all[i] == "HandCurPos";}
   EXPECT_GE(reads_after, 7u);
 }
+
+TEST_F(CobottaHandTest, AHandSeenMovingWhileADeactivationCancelsAMoveIsNotLeftReadyAndIsStopped)
+{
+  fake.set_hand_width_mm(5.0);
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  std::thread deactivating;
+  std::atomic<bool> deactivated{false};
+  // While the sending step reads the width, the pendant moves the fingers and the driver is
+  // deactivated (the deactivation is under way before this read is answered).
+  fake.on_hand_cur_pos([&](int n) {
+      if (n == 2) {
+        fake.move_hand_externally(15.0, 5.0);
+        deactivating = std::thread([&] {(void)hw->on_deactivate(lifecycle); deactivated = true;});
+        std::this_thread::sleep_for(30ms);
+      }
+    });
+  set("request_kind", kMove);
+  set("request_width_mm", 20.0);
+  set("request_speed_mm_s", 20.0);
+  set("request_seq", 1.0);
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  rclcpp::Duration period(0, 8000000);
+  hw->write(time, period);
+  const auto until = std::chrono::steady_clock::now() + 5s;
+  while (!deactivated && std::chrono::steady_clock::now() < until) {std::this_thread::sleep_for(5ms);}
+  if (deactivating.joinable()) {deactivating.join();}
+  fake.on_hand_cur_pos(nullptr);
+  ASSERT_TRUE(deactivated);
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
+  EXPECT_GE(fake.count("HandStop"), 1u);  // seen moving: told to stop on the way out
+}

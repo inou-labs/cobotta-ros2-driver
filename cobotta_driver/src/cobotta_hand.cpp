@@ -458,6 +458,7 @@ std::optional<CobottaHand::Reading> CobottaHand::read_hand()
     return std::nullopt;
   }
   out.width_mm = *width;
+  out.at = Clock::now();  // when the width was read (HandBusyState may answer later)
   if (out.width_mm < config_.min_width_mm - config_.width_tolerance_mm ||
     out.width_mm > config_.max_width_mm + config_.width_tolerance_mm)
   {
@@ -472,7 +473,6 @@ std::optional<CobottaHand::Reading> CobottaHand::read_hand()
     return std::nullopt;
   }
   out.moving = *busy != 0.0;
-  out.at = Clock::now();
   publish(out);
   return out;
 }
@@ -741,6 +741,14 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
       }
       {
         std::lock_guard<std::mutex> lock(mutex_);
+        // What the read says goes into the state first, so a stop or a deactivation taken now does
+        // not leave READY on a hand seen moving (and the deactivation then stops it).
+        const bool moved = r->moving || !std::isfinite(width_mm_) ||
+          std::fabs(r->width_mm - width_mm_) > config_.still_width_mm;
+        if (moved && status_ == HandStatus::kReady) {
+          status_ = HandStatus::kUnknown;
+          settle_board();
+        }
         if (!running_ || stop_pending_) {return Outcome{HandResult::kCancelled, kNan};}
         if (r->moving || late) {
           status_ = HandStatus::kUnknown;
