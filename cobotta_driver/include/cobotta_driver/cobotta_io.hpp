@@ -142,7 +142,8 @@ private:
   double readings_ = 0.0;
   std::atomic<bool> faulted_{false};
   std::string fault_;
-  bool owns_io_ = false;  // this component is the one IO component of its COBOTTA (Board)
+  bool owns_io_ = false;
+  std::mutex send_mutex_;  // held while an output is written (and by end_worker)  // this component is the one IO component of its COBOTTA (Board)
 };
 
 }  // namespace cobotta_driver

@@ -248,6 +248,7 @@ CallbackReturn CobottaIo::on_activate(const rclcpp_lifecycle::State &)
 void CobottaIo::end_worker()
 {
   {
+    std::lock_guard<std::mutex> sending(send_mutex_);  // not in the middle of writing an output
     std::lock_guard<std::mutex> lock(mutex_);
     running_ = false;
   }
@@ -306,6 +307,8 @@ void CobottaIo::lose(const std::string & why)
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (fault_.empty()) {fault_ = why;}
+    // What was read before is not the state any more.
+    motor_on_ = error_count_ = error_code_ = kNan;
   }
   // The board's fault first, then busy cleared: the arm never sees "not busy, not faulted".
   if (board_) {board_->fault_io(why);}
@@ -434,12 +437,28 @@ CobottaIo::Outcome CobottaIo::run(const Request & request)
     };
   // The arm looked at again right before writing (it may have faulted or stopped vouching while
   // the variable was asked for).
-  if (!board_->arm_present || !board_->arm_held || steady_ns() >= board_->arm_held_until_ns) {
-    release();
-    return Outcome{IoResult::kArmNotHeld, kNan};
+  bool put = false;
+  {
+    // Writing is one step with the last look: a deactivation (end_worker) before it means the
+    // output is never written.
+    std::lock_guard<std::mutex> sending(send_mutex_);
+    bool running;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      running = running_;
+    }
+    if (!running) {
+      release();
+      return Outcome{IoResult::kCancelled, kNan};
+    }
+    if (!board_->arm_present || !board_->arm_held || steady_ns() >= board_->arm_held_until_ns) {
+      release();
+      return Outcome{IoResult::kArmNotHeld, kNan};
+    }
+    RCLCPP_INFO(logger_, "IO request %.0f: writing IO%d = %d", request.seq, number, want ? 1 : 0);
+    put = call(bcap::kVariablePutValue, {bcap::ui4(*variable), bcap::boolean(want)}, &r, &failure);
   }
-  RCLCPP_INFO(logger_, "IO request %.0f: writing IO%d = %d", request.seq, number, want ? 1 : 0);
-  if (!call(bcap::kVariablePutValue, {bcap::ui4(*variable), bcap::boolean(want)}, &r, &failure)) {
+  if (!put) {
     release();
     if (faulted_) {return Outcome{IoResult::kNoAnswer, kNan};}
     return Outcome{failure, kNan};
@@ -545,10 +564,10 @@ void CobottaIo::worker_loop()
     lock.lock();
     next_state = Clock::now() + std::chrono::milliseconds(config_.state_period_ms);
   }
-  // Faulted: what waits is answered, and this thread ends.
+  // Faulted or deactivated: what waits is answered (never started), and this thread ends.
   if (pending_) {
     done_seq_ = pending_->seq;
-    done_ = Outcome{IoResult::kNoAnswer, kNan};
+    done_ = Outcome{faulted_ ? IoResult::kNoAnswer : IoResult::kCancelled, kNan};
     pending_.reset();
   }
 }

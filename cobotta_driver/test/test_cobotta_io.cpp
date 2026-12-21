@@ -206,6 +206,62 @@ TEST_F(CobottaIoTest, LooksAtTheArmAgainRightBeforeWriting)
   EXPECT_EQ(fake.io_writes(), 0u);
 }
 
+TEST_F(CobottaIoTest, DeactivatingWhileTheVariableComesWritesNothing)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.reply_delay_ms = 60;
+  seq += 1.0;
+  set("request_kind", kWrite);
+  set("request_number", 25);
+  set("request_value", 1.0);
+  set("request_seq", seq);
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  rclcpp::Duration period(0, 8000000);
+  hw->write(time, period);
+  while (fake.io_variables_asked.load() == 0) {std::this_thread::sleep_for(1ms);}
+  ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  hw->read(time, period);
+  EXPECT_EQ(get("request_done"), seq);
+  EXPECT_EQ(get("request_result"), code(IoResult::kCancelled));
+  EXPECT_EQ(fake.io_writes(), 0u);
+}
+
+TEST_F(CobottaIoTest, TheArmIsKeptOutUntilTheOutputIsReadBack)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.reply_delay_ms = 40;  // a write and its read back take a while
+  seq += 1.0;
+  set("request_kind", kWrite);
+  set("request_number", 25);
+  set("request_value", 1.0);
+  set("request_seq", seq);
+  bool busy_while_written = false;
+  const double s = seq;
+  ASSERT_TRUE(cycle_until([&] {
+      if (fake.io_writes() > 0 && get("request_done") != s) {
+        busy_while_written = busy_while_written || board->io_busy.load();
+      }
+      return get("request_done") == s;
+    }));
+  EXPECT_TRUE(busy_while_written);
+  EXPECT_EQ(get("request_result"), code(IoResult::kDone));
+  EXPECT_FALSE(board->io_busy);
+}
+
+TEST_F(CobottaIoTest, AFaultForgetsTheState)
+{
+  fake.swallow_io_write = true;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(cycle_until([&] {return get("reading_seq") >= 1.0;}));
+  ASSERT_EQ(get("motor_on"), 1.0);
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kNoAnswer));
+  EXPECT_TRUE(std::isnan(get("motor_on")));
+  EXPECT_TRUE(std::isnan(get("error_count")));
+}
+
 TEST_F(CobottaIoTest, AWriteNotReadBackFaults)
 {
   fake.refuse_io_read_after_write = true;
