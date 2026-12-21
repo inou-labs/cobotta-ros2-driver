@@ -239,6 +239,10 @@ CallbackReturn CobottaIo::on_activate(const rclcpp_lifecycle::State &)
     pending_.reset();
     running_ = true;
   }
+  // The outputs are read again before the arm may enter (the worker's first state read).
+  outputs_checked_ = false;
+  mismatched_.clear();
+  board_->io_unsettled = true;
   last_seq_seen_ = std::max(seq_command_, done_state_);
   if (!std::isfinite(last_seq_seen_)) {last_seq_seen_ = 0.0;}
   worker_ = std::thread([this] {worker_loop();});
@@ -451,7 +455,9 @@ CobottaIo::Outcome CobottaIo::run(const Request & request)
       release();
       return Outcome{IoResult::kCancelled, kNan};
     }
-    if (!board_->arm_present || !board_->arm_held || steady_ns() >= board_->arm_held_until_ns) {
+    if (!board_->arm_present || !board_->arm_held || steady_ns() >= board_->arm_held_until_ns ||
+      board_->hand_faulted())
+    {
       release();
       return Outcome{IoResult::kArmNotHeld, kNan};
     }
@@ -478,13 +484,38 @@ CobottaIo::Outcome CobottaIo::run(const Request & request)
   }
   release();
   if (faulted_ && out.result != IoResult::kUnconfirmed) {return Outcome{IoResult::kNoAnswer, kNan};}
+  // A different read back keeps the arm out until this output is written and read back right.
+  if (out.result == IoResult::kMismatch) {mismatched_.insert(number);}
+  if (out.result == IoResult::kDone) {mismatched_.erase(number);}
+  settle();  // before io_busy comes down
   RCLCPP_INFO(logger_, "IO request %.0f: result %d, read back %.0f", request.seq,
     static_cast<int>(out.result), out.value);
   return out;
 }
 
+void CobottaIo::settle()
+{
+  board_->io_unsettled = !outputs_checked_ || !mismatched_.empty();
+}
+
 void CobottaIo::read_state()
 {
+  if (!outputs_checked_) {
+    // Every writable output read once (what a write before this process left is not known).
+    bool all = true;
+    for (int number : config_.writable_outputs) {
+      IoResult failure = IoResult::kNone;
+      auto v = get_io(number, &failure);
+      if (faulted_) {return;}
+      if (!v) {
+        all = false;
+        break;
+      }
+      RCLCPP_INFO(logger_, "IO%d reads %d at activation", number, *v ? 1 : 0);
+    }
+    outputs_checked_ = all;
+    settle();
+  }
   bcap::Reply r;
   IoResult failure = IoResult::kNone;
   double motor = kNan, count = kNan, code = kNan;

@@ -726,7 +726,7 @@ bool CobottaSystem::hand_lets_enter()
       // A registered hand is believed only while its reads keep coming.
       if (board_->hand_registered && steady_ns() >= board_->hand_fresh_until_ns) {return false;}
       // Nor while an output is written and read back, nor after the IO lost an answer.
-      return !board_->hand_faulted() && !board_->hand_unsettled && !board_->io_busy &&
+      return !board_->hand_faulted() && !board_->hand_unsettled && !board_->io_busy && !board_->io_unsettled &&
              !board_->io_faulted();
     };
   // A hand already busy or not known: refused without touching arm_held (a running hand reads

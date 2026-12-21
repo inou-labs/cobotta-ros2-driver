@@ -43,6 +43,9 @@ public:
   std::atomic<bool> io_busy{false};
   // An IO component has taken this COBOTTA (one at most: only it clears io_busy).
   std::atomic<bool> io_registered{false};
+  // The IO's outputs are not known: not read back since it was activated, or a write read back
+  // different. The arm stays out of slave mode meanwhile.
+  std::atomic<bool> io_unsettled{false};
 
   void fault_hand(const std::string & why);
   bool hand_faulted() const {return hand_faulted_;}

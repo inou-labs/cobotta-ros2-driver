@@ -698,7 +698,9 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
       std::lock_guard<std::mutex> lock(mutex_);
       if (!running_ || stop_pending_) {return Outcome{HandResult::kCancelled, kNan};}
       const std::int64_t now_ns = steady_ns();
-      if (!board_->arm_present || !board_->arm_held || now_ns >= board_->arm_held_until_ns) {
+      if (!board_->arm_present || !board_->arm_held || now_ns >= board_->arm_held_until_ns ||
+        board_->io_faulted())
+      {
         return Outcome{HandResult::kArmNotHeld, kNan};
       }
       if (now_ns >= board_->hand_fresh_until_ns) {

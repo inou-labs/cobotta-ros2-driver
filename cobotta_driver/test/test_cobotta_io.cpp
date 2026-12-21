@@ -198,7 +198,9 @@ TEST_F(CobottaIoTest, LooksAtTheArmAgainRightBeforeWriting)
   fake.reply_delay_ms = 60;  // answers come late (inside call_timeout_ms)
   std::thread arm_goes([&] {
       // After the first look (the variable is being asked for), before the write.
-      while (fake.io_variables_asked.load() == 0) {std::this_thread::sleep_for(1ms);}
+      for (int i = 0; i < 2000 && fake.io_variables_asked.load() == 0; ++i) {
+        std::this_thread::sleep_for(1ms);
+      }
       board->arm_held = false;
     });
   EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kArmNotHeld));
@@ -219,7 +221,10 @@ TEST_F(CobottaIoTest, DeactivatingWhileTheVariableComesWritesNothing)
   rclcpp::Time time(0, 0, RCL_STEADY_TIME);
   rclcpp::Duration period(0, 8000000);
   hw->write(time, period);
-  while (fake.io_variables_asked.load() == 0) {std::this_thread::sleep_for(1ms);}
+  for (int i = 0; i < 2000 && fake.io_variables_asked.load() == 0; ++i) {
+    std::this_thread::sleep_for(1ms);
+  }
+  ASSERT_GT(fake.io_variables_asked.load(), 0);
   ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
   hw->read(time, period);
   EXPECT_EQ(get("request_done"), seq);
@@ -304,6 +309,30 @@ TEST_F(CobottaIoTest, AWriteThatDoesNotTakeIsAMismatch)
   ASSERT_TRUE(activate());
   EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kMismatch));
   EXPECT_EQ(get("request_value"), 0.0);
+  EXPECT_TRUE(board->io_unsettled);  // the arm stays out
+  fake.ignore_io_write = false;
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kDone));
+  EXPECT_FALSE(board->io_unsettled);
+}
+
+TEST_F(CobottaIoTest, TheArmStaysOutUntilTheOutputsAreRead)
+{
+  fake.refuse_io = true;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(cycle_until([&] {return get("reading_seq") >= 2.0;}));
+  EXPECT_TRUE(board->io_unsettled);
+  fake.refuse_io = false;
+  ASSERT_TRUE(cycle_until([&] {return !board->io_unsettled.load();}));
+}
+
+TEST_F(CobottaIoTest, AHandFaultStopsWrites)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  board->fault_hand("test");
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kArmNotHeld));
+  EXPECT_EQ(fake.io_writes(), 0u);
 }
 
 TEST_F(CobottaIoTest, ARefusalIsRefused)
