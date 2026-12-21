@@ -169,13 +169,15 @@ CallbackReturn CobottaIo::on_configure(const rclcpp_lifecycle::State &)
   board_ = board_for(config_.robot_ip, config_.port);
   if (!owns_io_) {
     // One IO component per COBOTTA: io_busy has one owner.
+    // Unsettled before registered: an arm that sees it registered sees it unsettled too. (Another
+    // owner's settle() puts it back at its next state read.)
+    board_->io_unsettled = true;
     if (board_->io_registered.exchange(true)) {
       RCLCPP_ERROR(logger_, "Another IO component already drives %s:%u", config_.robot_ip.c_str(),
         config_.port);
       return CallbackReturn::FAILURE;
     }
     owns_io_ = true;
-    board_->io_unsettled = true;  // until the outputs are read
   }
   std::string why;
   if (!link_.connect(config_.robot_ip, config_.port, config_.connect_timeout_ms, &why)) {
@@ -524,8 +526,8 @@ void CobottaIo::read_state()
       RCLCPP_INFO(logger_, "IO%d reads %d at activation", number, *v ? 1 : 0);
     }
     outputs_checked_ = all;
-    settle();
   }
+  settle();
   bcap::Reply r;
   IoResult failure = IoResult::kNone;
   double motor = kNan, count = kNan, code = kNan;
@@ -603,6 +605,11 @@ void CobottaIo::worker_loop()
     if (Clock::now() < next_state) {continue;}
     lock.unlock();
     read_state();
+    if (!faulted_) {
+      // The arm believes the IO while its reads keep coming (three periods and some).
+      board_->io_fresh_until_ns = steady_ns() +
+        (3LL * config_.state_period_ms + 500LL) * 1000000LL;
+    }
     lock.lock();
     next_state = Clock::now() + std::chrono::milliseconds(config_.state_period_ms);
   }

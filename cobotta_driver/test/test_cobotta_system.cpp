@@ -525,6 +525,21 @@ TEST_F(CobottaSystemTest, WithIoDoesNotEnterBeforeTheIoIsThere)
   EXPECT_FALSE(hw->in_slave_mode());
 }
 
+TEST_F(CobottaSystemTest, WithIoDoesNotEnterOnceItsReadsStop)
+{
+  auto p = test_params(fake.port());
+  p["io"] = "true";
+  hw = std::make_unique<CobottaSystem>();
+  ASSERT_EQ(hw->on_init(description(p)), CallbackReturn::SUCCESS);
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  board->io_registered = true;  // an IO component read its outputs, then stopped reading
+  board->io_unsettled = false;
+  board->io_fresh_until_ns = steady_ns() - 1;
+  ASSERT_TRUE(activate());
+  EXPECT_FALSE(hw->in_slave_mode());  // with fresh reads it would (the guard alone keeps it out)
+  board->io_registered = false;
+}
+
 TEST_F(CobottaSystemTest, RefusesADescriptionThatDoesNotSayWhetherThereIsIo)
 {
   auto p = test_params(fake.port());

@@ -47,6 +47,8 @@ public:
   // The IO's outputs are not known: not read back since it was activated, or a write read back
   // different. The arm stays out of slave mode meanwhile.
   std::atomic<bool> io_unsettled{false};
+  // The IO's worker is believed alive until then (steady ns; pushed by every state read).
+  std::atomic<std::int64_t> io_fresh_until_ns{0};
   // Outputs whose last write read back different (kept here, past a CobottaIo's life).
   std::mutex io_mutex;
   std::set<int> io_mismatched;
