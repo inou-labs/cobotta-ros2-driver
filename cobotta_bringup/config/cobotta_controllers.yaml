@@ -1,0 +1,50 @@
+# The controllers for COBOTTA with cobotta_driver (cobotta_bringup/launch/cobotta.launch.py).
+controller_manager:
+  ros__parameters:
+    update_rate: 125  # Hz: the slave mode's 8 ms cycle
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    arm_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+    # The names end in _controller: Inou Robot Studio's SROS2 permissions open *_controller
+    # services to its supervisor only.
+    cobotta_controller:
+      type: cobotta_controllers/CobottaController
+    cobotta_io_controller:
+      type: cobotta_controllers/CobottaIoController
+
+arm_controller:
+  ros__parameters:
+    joints: [joint_1, joint_2, joint_3, joint_4, joint_5, joint_6]
+    command_interfaces: [position]
+    state_interfaces: [position]  # CobottaSystem gives positions only
+    state_publish_rate: 125.0
+    action_monitor_rate: 20.0
+    allow_partial_joints_goal: false
+    # A trajectory starts from the measured position (as the Nova 2s does): after a hold the arm
+    # stands where it stopped, not where the last command was.
+    open_loop_control: false
+    interpolate_from_desired_state: false
+    # The same tolerances as grinding_robot_bringup's cobotta_controllers.yaml (the controller says
+    # whether the arm followed the path and arrived; decided 2026-12-19). rad, s.
+    constraints:
+      stopped_velocity_tolerance: 0.05
+      goal_time: 0.6
+      joint_1: {trajectory: 0.2, goal: 0.1}
+      joint_2: {trajectory: 0.2, goal: 0.1}
+      joint_3: {trajectory: 0.2, goal: 0.1}
+      joint_4: {trajectory: 0.2, goal: 0.1}
+      joint_5: {trajectory: 0.2, goal: 0.1}
+      joint_6: {trajectory: 0.2, goal: 0.1}
+
+cobotta_controller:
+  ros__parameters:
+    answer_timeout_s: 20.0  # longer than the hand's hand_motion_timeout_ms (15 s)
+    hold_timeout_s: 2.0
+    state_rate_hz: 20.0
+
+cobotta_io_controller:
+  ros__parameters:
+    answer_timeout_s: 5.0
+    state_rate_hz: 20.0

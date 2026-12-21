@@ -32,7 +32,9 @@ jobs:
         run: |
           apt-get update
           rosdep update --rosdistro jazzy
-          rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
+          # grinding_robot_description (cobotta_bringup's arm links) is another repository and is
+          # only read when the bringup runs; the tests here do not need it.
+          rosdep install --from-paths src --ignore-src --rosdistro jazzy -y --skip-keys grinding_robot_description
       - name: build and test
         shell: bash
         run: |
