@@ -632,6 +632,10 @@ return_type CobottaSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
     raise_fault("the hand lost an answer (" + board_->hand_fault() + ")");
     return return_type::ERROR;
   }
+  if (board_ && board_->io_faulted()) {
+    raise_fault("the IO lost an answer (" + board_->io_fault() + ")");
+    return return_type::ERROR;
+  }
   const auto now = Clock::now();
   bool delivered = false;
   if (!link_.in_flight() && mode_ == Mode::kHeld) {send(Ask::kCurJnt);}
@@ -716,12 +720,17 @@ void CobottaSystem::take_gpio_requests()
 
 bool CobottaSystem::hand_lets_enter()
 {
-  if (!board_) {return !config_.with_hand;}
+  if (!board_) {return !config_.with_hand && !config_.with_io;}
   auto hand_ok = [&] {
       if (config_.with_hand && !board_->hand_registered) {return false;}  // not configured yet
+      if (config_.with_io && (!board_->io_registered || steady_ns() >= board_->io_fresh_until_ns)) {
+        return false;  // not there, or its reads stopped coming
+      }
       // A registered hand is believed only while its reads keep coming.
       if (board_->hand_registered && steady_ns() >= board_->hand_fresh_until_ns) {return false;}
-      return !board_->hand_faulted() && !board_->hand_unsettled;
+      // Nor while an output is written and read back, nor after the IO lost an answer.
+      return !board_->hand_faulted() && !board_->hand_unsettled && !board_->io_busy && !board_->io_unsettled &&
+             !board_->io_faulted();
     };
   // A hand already busy or not known: refused without touching arm_held (a running hand reads
   // arm_held to know it may go on).
@@ -818,6 +827,12 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
           RCLCPP_WARN(logger_, "The first command is not the granted start any more: stopping");
           begin_leaving(command);
           break;
+        }
+        if (board_ && (board_->hand_faulted() || board_->io_faulted())) {
+          // Lost since read(): no further move (design §5).
+          raise_fault(board_->hand_faulted() ? "the hand lost an answer (" + board_->hand_fault() + ")" :
+            "the IO lost an answer (" + board_->io_fault() + ")");
+          return return_type::ERROR;
         }
         if (send(Ask::kSlvMove)) {
           last_sent_rad_ = command;

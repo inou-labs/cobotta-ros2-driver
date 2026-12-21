@@ -1,0 +1,6 @@
+# 出力を一つ書いて読み返す。io_writable_outputs にある番号だけ、腕が保持されているときだけ。
+uint16 number
+bool value
+---
+cobotta_msgs/IoResult result
+bool value_read               # 読み返した値。result が DONE か MISMATCH のときだけ意味がある

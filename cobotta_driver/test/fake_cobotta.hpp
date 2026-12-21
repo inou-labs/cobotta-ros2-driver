@@ -84,6 +84,18 @@ public:
   // is still carried out (a HandMoveA moves the fingers).
   void swallow(const std::string & command);
 
+  // The IO: controller variables "IO<number>" (BOOL).
+  bool io(int number) const;
+  void set_io(int number, bool value);
+  std::size_t io_writes() const;  // Variable_PutValue calls
+  std::atomic<bool> refuse_io{false};       // Controller_GetVariable refused
+  std::atomic<bool> ignore_io_write{false};  // Variable_PutValue answered, the value unchanged
+  std::atomic<bool> swallow_io_write{false};  // Variable_PutValue carried out, its reply lost
+  std::atomic<bool> refuse_io_read_after_write{false};  // Variable_GetValue refused after a put
+  std::atomic<bool> refuse_io_reads{false};  // every Variable_GetValue refused
+  std::atomic<int> io_variables_asked{0};  // Controller_GetVariable calls (counted on arrival)
+  std::atomic<std::int32_t> error_code{static_cast<std::int32_t>(0x84201001u)};  // GetCurErrorInfo
+
 private:
   void serve();
   void session(int fd);
@@ -102,6 +114,10 @@ private:
   std::int64_t next_tick_ns_ = 0;
   std::vector<std::thread> sessions_;
   std::map<std::string, bcap::Value> last_args_;
+  std::map<int, bool> io_;
+  std::map<std::uint32_t, int> variables_;  // handle -> IO number
+  std::uint32_t next_variable_ = 100;
+  std::size_t io_writes_ = 0;
   std::string swallow_command_;
   double hand_width_mm_ = 29.91;
   double hand_from_mm_ = 29.91, hand_to_mm_ = 29.91, hand_speed_mm_s_ = 0.0;

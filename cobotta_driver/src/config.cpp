@@ -88,6 +88,12 @@ std::optional<DriverConfig> parse_config(
     return std::nullopt;
   }
   c.with_hand = *hand == "true";
+  auto io = text(p, "io");
+  if (!io || (*io != "true" && *io != "false")) {
+    *why = "parameter \"io\" must be \"true\" (a CobottaIo drives this COBOTTA's IO) or \"false\"";
+    return std::nullopt;
+  }
+  c.with_io = *io == "true";
   for (auto [key, field] : {
       std::pair<const char *, std::string *>{"provider", &c.provider},
       {"machine", &c.machine}, {"option", &c.option}, {"robot_name", &c.robot_name}})
@@ -247,6 +253,69 @@ std::optional<HandConfig> parse_hand_config(
       " and hand_still_width_mm under it";
     return std::nullopt;
   }
+  return c;
+}
+
+std::optional<IoConfig> parse_io_config(
+  const hardware_interface::HardwareInfo & info, std::string * why)
+{
+  std::string ignored;
+  if (!why) {why = &ignored;}
+  IoConfig c;
+  const auto & p = info.hardware_parameters;
+  auto ip = text(p, "robot_ip");
+  if (!ip || ip->empty()) {*why = "missing parameter \"robot_ip\""; return std::nullopt;}
+  c.robot_ip = *ip;
+  auto type = text(p, "robot_type_name");
+  if (!type || type->empty()) {
+    *why = "missing parameter \"robot_type_name\" (what GetRobotTypeName must answer)";
+    return std::nullopt;
+  }
+  c.robot_type_name = *type;
+  for (auto [key, field] : {
+      std::pair<const char *, std::string *>{"provider", &c.provider},
+      {"machine", &c.machine}, {"option", &c.option}, {"robot_name", &c.robot_name}})
+  {
+    if (auto s = text(p, key)) {*field = *s;}
+  }
+  int port = c.port;
+  if (!whole(p, "port", &port, 1, 65535, why) ||
+    !whole(p, "connect_timeout_ms", &c.connect_timeout_ms, 1, 60000, why) ||
+    !whole(p, "call_timeout_ms", &c.call_timeout_ms, 1, 10000, why) ||
+    !whole(p, "state_period_ms", &c.state_period_ms, 20, 60000, why))
+  {
+    return std::nullopt;
+  }
+  c.port = static_cast<std::uint16_t>(port);
+  // Required, even when empty: which outputs may be written is said, never assumed.
+  auto list = text(p, "io_writable_outputs");
+  if (!list) {
+    *why = "missing parameter \"io_writable_outputs\" (the outputs that may be written, "
+      "comma separated; \"\" for none)";
+    return std::nullopt;
+  }
+  std::string item;
+  auto take = [&]() {
+      if (item.empty()) {return true;}
+      char * end = nullptr;
+      const long n = std::strtol(item.c_str(), &end, 10);
+      if (*end != '\0' || n < 0 || n > kLargestIoNumber) {
+        *why = "io_writable_outputs: \"" + item + "\" is not an IO number from 0 to " +
+          std::to_string(kLargestIoNumber);
+        return false;
+      }
+      c.writable_outputs.push_back(static_cast<int>(n));
+      item.clear();
+      return true;
+    };
+  for (char ch : *list) {
+    if (ch == ',' || ch == ' ') {
+      if (!take()) {return std::nullopt;}
+    } else {
+      item += ch;
+    }
+  }
+  if (!take()) {return std::nullopt;}
   return c;
 }
 

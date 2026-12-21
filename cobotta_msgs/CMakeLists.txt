@@ -8,11 +8,15 @@ find_package(rosidl_default_generators REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   msg/HandResult.msg
   msg/HandState.msg
+  msg/IoResult.msg
+  msg/CobottaState.msg
   srv/HandMove.srv
   srv/HandGrip.srv
   srv/HandStop.srv
   srv/ArmHold.srv
   srv/ArmResume.srv
+  srv/IoRead.srv
+  srv/IoWrite.srv
   DEPENDENCIES builtin_interfaces
 )
 

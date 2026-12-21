@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "hardware_interface/hardware_info.hpp"
 
@@ -36,6 +37,7 @@ struct DriverConfig
   // the arm does not enter slave mode until the hand has configured and been read still, in
   // whatever order the components come up.
   bool with_hand = false;
+  bool with_io = false;
   std::string provider = "CaoProv.DENSO.VRC";
   std::string machine = "localhost";
   std::string option;
@@ -91,6 +93,30 @@ struct HandConfig
 };
 
 std::optional<HandConfig> parse_hand_config(
+  const hardware_interface::HardwareInfo & info, std::string * why);
+
+// The IO and the controller's state (CobottaIo): its own b-CAP connection (design §5).
+struct IoConfig
+{
+  std::string robot_ip;
+  std::uint16_t port = 5007;
+  int connect_timeout_ms = 2000;
+  // Variables took up to 16.5 ms on the cell's COBOTTA (2026-11-02); a call has this long.
+  int call_timeout_ms = 100;
+  std::string robot_type_name;
+  std::string provider = "CaoProv.DENSO.VRC";
+  std::string machine = "localhost";
+  std::string option;
+  std::string robot_name = "Arm";
+  // The outputs that may be written (the manual's IO numbers). Empty: every write is refused.
+  std::vector<int> writable_outputs;
+  int state_period_ms = 200;  // how often SysState and the errors are read
+};
+
+// The highest IO number a request may name.
+constexpr int kLargestIoNumber = 2047;
+
+std::optional<IoConfig> parse_io_config(
   const hardware_interface::HardwareInfo & info, std::string * why);
 
 }  // namespace cobotta_driver

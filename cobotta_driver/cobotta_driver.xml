@@ -15,4 +15,13 @@
       connection of its own. Moves only while the arm component of the same robot says it is held.
     </description>
   </class>
+  <class name="cobotta_driver/CobottaIo"
+         type="cobotta_driver::CobottaIo"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>
+      COBOTTA's IO (controller variables IO&lt;number&gt;) and the controller's state (SysState,
+      errors), on a b-CAP connection of its own. Writes only the listed outputs, only while the arm
+      component of the same robot says it is held.
+    </description>
+  </class>
 </library>

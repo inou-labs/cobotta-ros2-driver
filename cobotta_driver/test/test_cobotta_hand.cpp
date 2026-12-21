@@ -465,6 +465,22 @@ TEST_F(CobottaHandTest, ASlowMoveWhoseBusyEndsEarlyIsNotDoneBeforeTheFingersStop
   EXPECT_EQ(get("request_result"), code(HandResult::kDone));
 }
 
+TEST_F(CobottaHandTest, AnIoFaultStopsMoves)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  board->fault_io("test");
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 20.0);
+  set("request_speed_mm_s", 5.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kArmNotHeld));
+  EXPECT_FALSE(fake.hand_moving());
+}
+
 TEST_F(CobottaHandTest, AWidthTheHandCannotHaveFaults)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

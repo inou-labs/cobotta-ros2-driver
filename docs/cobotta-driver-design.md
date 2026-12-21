@@ -206,7 +206,7 @@ NaN の読みは、監督ノードが静止と数えない（今の監督ノー�
 - **手を止める（`~/hand/stop`）は、排他の間もいつも受ける**（新しい動きではないので）。答えを失った後（launch を止める途中）
   でも、手の接続がまだ生きていれば送る。止めた後の静止は、上と同じく `HandBusyState` と `HandCurPos` の2回の読みで言う。
 
-### 段階 3 で作った形（2026-12-21、手。IO と状態は次の PR）
+### 段階 3 で作った形（2026-12-21、手。IO と状態は下の節）
 
 - 手は `cobotta_driver/CobottaHand`。腕と別の `<ros2_control>` で、別の b-CAP 接続。b-CAP の呼び出しはこの部品のスレッドで
   行い、`read`・`write` は GPIO `hand` の値を受け渡すだけ。依頼は `request_seq`（増える整数）で受け、`request_done` と
@@ -244,6 +244,35 @@ NaN の読みは、監督ノードが静止と数えない（今の監督ノー�
 - サービスは `cobotta_controllers/CobottaController`（名前は `_controller` で終わること）：`~/hand/move`・`~/hand/grip`・
   `~/hand/stop`・`~/arm/hold`（`arm/hold_request` を進め、`arm/held` が 1 になるまで待つ）・`~/arm/resume`
   （`arm/resume_start_1..6` と `arm/resume_request` を書く。入ったことは言わない）と、トピック `~/hand/state`。
+
+### 段階 3 で作った形（2026-12-21、IO と状態）
+
+- 語彙は `quantumbeam/cobotta-by-python`（COBOTTA を b-CAP で動かした例）で確かめた：IO はコントローラの変数
+  `IO<番号>`（`Controller_GetVariable` → `Variable_GetValue`・`Variable_PutValue`（BOOL）→ `Variable_Release`）、エラーは
+  `GetCurErrorCount`・`GetCurErrorInfo`（答えの先頭がエラーの番号）・`GetErrorDescription`。**モードと非常停止は、読み方を
+  確かめられなかったので出さない**（RC8 プロバイダガイドで確かめたら足す）。
+- 部品は `cobotta_driver/CobottaIo`。腕・手と別の `<ros2_control>` で、別の b-CAP 接続（腕・手・IO で3本。RC8 が同時に
+  受ける本数は §7 の 4 で確かめる）。依頼は GPIO `io` の `request_seq`（増える整数）・`request_kind`（1 読む、2 書く）・
+  `request_number`・`request_value` で受け、`request_done`・`request_result`・`request_value` で答える。
+- 書いてよい出力は必須のパラメータ `io_writable_outputs`（カンマ区切りの番号。空なら書かない）。変数の名前は確かめた
+  整数から作るので、ほかの名前は送らない。読みは制限しない（番号は 0〜2047）。
+- 書き込みは、腕が held（掲示板。期限付き）のときだけ。先に掲示板に `io_busy` を書いてから腕を見る（手と同じ交差）。
+  腕は `io_busy` の間と、IO が答えを失った後は、スレーブモードに入らない。書いた後に読み返し、違えば `MISMATCH`。
+- 出力が「分からない」間（掲示板の `io_unsettled`）も腕は入らない：activate の後に許可リストの出力をすべて一度読むまでと、
+  `MISMATCH` の出力を書き直して合うまで（deactivate・activate をまたいで残る）。読み終えるまでの書き込みは `NOT_READY`。
+  腕の必須のパラメータ `io`（`"true"` なら IO の部品が来るまで入らない。IO の周期の読みが `3 × state_period_ms + 500 ms`
+  来なければ入らない）。IO を deactivate すれば、出力も状態も「分からない」に戻る。
+- 故障（答えを失った）と `MISMATCH` の記録は、同じプロセスの部品が掲示板を持っている間だけ残る（手と同じ）。
+  controller_manager はハードウェアの部品をプロセスの中で作り直さないので、記録が消えるのはプロセスを起動し直すとき
+  だけで、そのときは電源の入れ直しの手順（§5）が前に来る。読み返せなかった書き込みは `UNCONFIRMED` で故障。
+- 手と IO は、送る直前に相手の故障も見る（腕の read() を待たない）。
+- 状態は `state_period_ms`（既定 200 ms）ごとに読む：`SysState` の bit 2（モータ）、`GetCurErrorCount`、エラーがあれば
+  `GetCurErrorInfo(0)` の番号。GPIO に `motor_on`・`error_count`・`error_code`・`reading_seq` で出す。新しいエラーの文
+  （`GetErrorDescription`）はドライバのログに出す（GPIO は数しか運べない）。読むだけで、エラーは消さない。
+- IO が答えを失えば、IO の部品は ERROR、掲示板を通して腕も故障になる。その後は何も送らない。
+- サービスは `cobotta_controllers/CobottaIoController`（名前は `_controller` で終わること）：`~/io/read`・`~/io/write` と
+  トピック `~/state`（`cobotta_msgs/msg/CobottaState`）。応答は後で返す（executor のスレッドを取らない）。一度に一つ。
+- **SROS2（段階 4）**：`~/io/*` も監督ノードにだけ開き、`~/state` はドライバの enclave からだけ出せるようにする。
 
 ## 6. 偽の COBOTTA（テスト）
 

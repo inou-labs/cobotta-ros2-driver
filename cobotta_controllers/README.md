@@ -17,6 +17,18 @@
 - 名前は `_controller` で終わること（SROS2 で監督ノードにだけ開く名前。段階 4 で権限を足す）。
 - パラメータ（既定値なし）：`answer_timeout_s`（手の `hand_motion_timeout_ms` より長く）・`hold_timeout_s`・`state_rate_hz`。
   GPIO の名前 `arm`・`hand` は既定のまま。
+## `cobotta_controllers/CobottaIoController`
+
+cobotta_driver の GPIO `io`（`CobottaIo`）をサービスにする。中継だけで、書いてよい出力・腕の保持・読み返しの判断はドライバがする。
+
+| 名前 | 型 | 何をするか |
+| --- | --- | --- |
+| `~/io/read` | `cobotta_msgs/srv/IoRead` | IO を一つ読む（制限しない） |
+| `~/io/write` | `cobotta_msgs/srv/IoWrite` | `io_writable_outputs` の出力を、腕が保持されているときだけ書いて読み返す |
+| `~/state` | `cobotta_msgs/msg/CobottaState` | モータ・エラーの数・一つ目のエラーの番号・故障（モードと非常停止はまだ） |
+
+- 名前は `_controller` で終わること。パラメータ（既定値なし）：`answer_timeout_s`・`state_rate_hz`。GPIO の名前 `io` は既定のまま。
+
 - `test/test_controller_with_fake.py`：本物の controller_manager に腕・手・JTC・このコントローラを載せ、偽の COBOTTA
   （cobotta_driver のビルドの中の `fake_cobotta_server`）を相手に、保持・手の移動と把持・再開と軌道の間の手の拒否・
-  軌道の後の手の移動と停止を見る。
+  軌道の後の手の移動と停止、IO の読み書きと `~/state` を見る。

@@ -46,9 +46,13 @@ enum Func : std::int32_t
   kControllerConnect = 3,
   kControllerDisconnect = 4,
   kControllerGetRobot = 7,
+  kControllerGetVariable = 9,
   kControllerExecute = 17,
   kRobotExecute = 64,
   kRobotRelease = 84,
+  kVariableGetValue = 101,
+  kVariablePutValue = 102,
+  kVariableRelease = 111,
 };
 
 // The reply the controller sends while a call is still running; the real answer follows.

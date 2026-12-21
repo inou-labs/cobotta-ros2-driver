@@ -6,8 +6,9 @@ DENSO COBOTTA の ROS 2（Jazzy）ドライバ。Inou Robot Studio が持つ。
   `inou_arm_supervisor`）からだけ受ける。
 - **モータは入れない・エラーは消さない・STO の状態は解除しない**（ペンダントで人が行う）。
 - [`cobotta_driver`](cobotta_driver/README.md)：ros2_control のハードウェアインタフェース。腕（`cobotta_driver/CobottaSystem`）と
-  手（`cobotta_driver/CobottaHand`）。IO と状態はまだ（段階 3 の続き）。
-- [`cobotta_controllers`](cobotta_controllers/README.md)：手のサービスと腕の保持・再開のサービスを GPIO へ中継するコントローラ。
+  手（`cobotta_driver/CobottaHand`）と IO・状態（`cobotta_driver/CobottaIo`）。
+- [`cobotta_controllers`](cobotta_controllers/README.md)：手のサービスと腕の保持・再開のサービス（`CobottaController`）、IO のサービスと
+  状態のトピック（`CobottaIoController`）を GPIO へ中継するコントローラ。
 - `cobotta_msgs`：そのサービスとメッセージ。
 - 設計：[`docs/cobotta-driver-design.md`](docs/cobotta-driver-design.md)
 - 規約：[AGENTS.md](AGENTS.md)
