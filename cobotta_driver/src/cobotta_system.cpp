@@ -826,6 +826,12 @@ return_type CobottaSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
           begin_leaving(command);
           break;
         }
+        if (board_ && (board_->hand_faulted() || board_->io_faulted())) {
+          // Lost since read(): no further move (design §5).
+          raise_fault(board_->hand_faulted() ? "the hand lost an answer (" + board_->hand_fault() + ")" :
+            "the IO lost an answer (" + board_->io_fault() + ")");
+          return return_type::ERROR;
+        }
         if (send(Ask::kSlvMove)) {
           last_sent_rad_ = command;
           if (first_move_pending_) {

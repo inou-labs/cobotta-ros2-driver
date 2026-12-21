@@ -239,6 +239,7 @@ CallbackReturn CobottaIo::on_activate(const rclcpp_lifecycle::State &)
     }
     pending_.reset();
     running_ = true;
+    motor_on_ = error_count_ = error_code_ = kNan;  // read again before it is said
   }
   // The outputs are read again before the arm may enter (the worker's first state read).
   // An output that read back different stays so until it is written right.
@@ -264,7 +265,10 @@ void CobottaIo::end_worker()
 CallbackReturn CobottaIo::on_deactivate(const rclcpp_lifecycle::State &)
 {
   end_worker();
+  // Not read while inactive: the outputs and the state are not known until read again.
+  if (board_ && owns_io_) {board_->io_unsettled = true;}
   std::lock_guard<std::mutex> lock(mutex_);
+  motor_on_ = error_count_ = error_code_ = kNan;
   if (pending_) {
     done_seq_ = pending_->seq;
     done_ = Outcome{IoResult::kCancelled, kNan};
@@ -487,8 +491,11 @@ CobottaIo::Outcome CobottaIo::run(const Request & request)
   release();
   if (faulted_ && out.result != IoResult::kUnconfirmed) {return Outcome{IoResult::kNoAnswer, kNan};}
   // A different read back keeps the arm out until this output is written and read back right.
-  if (out.result == IoResult::kMismatch) {mismatched_.insert(number);}
-  if (out.result == IoResult::kDone) {mismatched_.erase(number);}
+  {
+    std::lock_guard<std::mutex> lock(board_->io_mutex);
+    if (out.result == IoResult::kMismatch) {board_->io_mismatched.insert(number);}
+    if (out.result == IoResult::kDone) {board_->io_mismatched.erase(number);}
+  }
   settle();  // before io_busy comes down
   RCLCPP_INFO(logger_, "IO request %.0f: result %d, read back %.0f", request.seq,
     static_cast<int>(out.result), out.value);
@@ -497,7 +504,8 @@ CobottaIo::Outcome CobottaIo::run(const Request & request)
 
 void CobottaIo::settle()
 {
-  board_->io_unsettled = !outputs_checked_ || !mismatched_.empty();
+  std::lock_guard<std::mutex> lock(board_->io_mutex);
+  board_->io_unsettled = !outputs_checked_ || !board_->io_mismatched.empty();
 }
 
 void CobottaIo::read_state()

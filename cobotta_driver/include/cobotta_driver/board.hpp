@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 
 namespace cobotta_driver
@@ -46,6 +47,9 @@ public:
   // The IO's outputs are not known: not read back since it was activated, or a write read back
   // different. The arm stays out of slave mode meanwhile.
   std::atomic<bool> io_unsettled{false};
+  // Outputs whose last write read back different (kept here, past a CobottaIo's life).
+  std::mutex io_mutex;
+  std::set<int> io_mismatched;
 
   void fault_hand(const std::string & why);
   bool hand_faulted() const {return hand_faulted_;}

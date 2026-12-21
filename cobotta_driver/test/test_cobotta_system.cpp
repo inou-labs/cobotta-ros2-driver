@@ -543,6 +543,22 @@ TEST_F(CobottaSystemTest, ALostIoAnswerFaultsTheArm)
   EXPECT_EQ(run(3), return_type::ERROR);
 }
 
+TEST_F(CobottaSystemTest, NoMoveIsSentAfterALossBetweenReadAndWrite)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(run(5), return_type::OK);
+  ASSERT_TRUE(hw->in_slave_mode());
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  rclcpp::Duration period(0, 8000000);
+  ASSERT_EQ(hw->read(time, period), return_type::OK);
+  const auto moves = fake.count("slvMove");
+  board->fault_io("an IO answer was lost");
+  EXPECT_EQ(hw->write(time, period), return_type::ERROR);
+  EXPECT_EQ(fake.count("slvMove"), moves);
+}
+
 TEST_F(CobottaSystemTest, AHoldInTheSameCycleAsAResumeWins)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

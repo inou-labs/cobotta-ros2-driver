@@ -364,6 +364,34 @@ TEST_F(CobottaIoTest, NoWriteBeforeTheOutputsAreRead)
   EXPECT_EQ(fake.io_writes(), 0u);
 }
 
+TEST_F(CobottaIoTest, AMismatchOutlivesTheComponent)
+{
+  fake.ignore_io_write = true;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kMismatch));
+  ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  hw.reset();
+  commands.clear();
+  states.clear();
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  std::this_thread::sleep_for(300ms);
+  EXPECT_TRUE(board->io_unsettled);
+  board->io_mismatched.clear();
+}
+
+TEST_F(CobottaIoTest, DeactivatedIsNotKnown)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_FALSE(board->io_unsettled);
+  ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  EXPECT_TRUE(board->io_unsettled);
+  hw->read(rclcpp::Time(0, 0, RCL_STEADY_TIME), rclcpp::Duration(0, 8000000));
+  EXPECT_TRUE(std::isnan(get("motor_on")));
+}
+
 TEST_F(CobottaIoTest, ARefusalIsRefused)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

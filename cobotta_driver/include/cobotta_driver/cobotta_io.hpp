@@ -145,10 +145,8 @@ private:
   std::atomic<bool> faulted_{false};
   std::string fault_;
   bool owns_io_ = false;
-  // Worker thread only: the writable outputs read once since activation, and those whose last write
-  // read back different.
+  // Worker thread only: the writable outputs read once since activation.
   bool outputs_checked_ = false;
-  std::set<int> mismatched_;
   void settle();
   std::mutex send_mutex_;  // held while an output is written (and by end_worker)  // this component is the one IO component of its COBOTTA (Board)
 };
