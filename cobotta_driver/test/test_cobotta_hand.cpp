@@ -992,3 +992,69 @@ TEST_F(CobottaHandTest, AClosingDuringAMoveStopsItAtOnceAndBlocks)
   EXPECT_GE(fake.count("HandStop"), 1u);
   EXPECT_EQ(get("status"), 2.0);
 }
+
+TEST_F(CobottaHandTest, OpenedPastTheTargetAfterTheReadTheMoveClosesAndIsStopped)
+{
+  // Read 5 mm, the move to 20 mm sent, then the fingers opened to 29 mm (the pendant, say): the
+  // move now closes toward 20 mm. Narrower than the widest read since it was sent: stopped.
+  fake.set_hand_width_mm(5.0);
+  fake.hand_full_speed_mm_s = 5.0;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 20.0);
+  set("request_speed_mm_s", 5.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  fake.jump_hand_keeping_target(29.0);
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kBlocked));
+  EXPECT_GE(fake.count("HandStop"), 1u);
+  EXPECT_GT(get("request_width_mm"), 27.0);  // stopped soon after it began to close
+}
+
+TEST_F(CobottaHandTest, AClosingDuringAMoveStaysBlockedThroughADeactivation)
+{
+  fake.set_hand_width_mm(5.0);
+  fake.hand_full_speed_mm_s = 5.0;
+  fake.ignore_hand_stop = true;  // it does not stop: the move is still waited on when deactivated
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 25.0);
+  set("request_speed_mm_s", 5.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  fake.move_hand_externally(2.0, 5.0);
+  ASSERT_TRUE(cycle_until([&] {return get("status") == 2.0;}));
+  ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  fake.ignore_hand_stop = false;
+  ASSERT_EQ(hw->on_activate(lifecycle), CallbackReturn::SUCCESS);
+  EXPECT_FALSE(ready());  // blocked until the driver is started again after a person looked
+  EXPECT_EQ(get("status"), 2.0);
+}
+
+TEST_F(CobottaHandTest, ARefusedStopAfterAClosingDuringAMoveIsSentAgain)
+{
+  fake.set_hand_width_mm(5.0);
+  fake.hand_full_speed_mm_s = 5.0;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  fake.refuse_hand_stops = 2;
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 25.0);
+  set("request_speed_mm_s", 5.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  fake.move_hand_externally(2.0, 5.0);
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kBlocked));
+  EXPECT_GE(fake.count("HandStop"), 3u);  // two refused, then taken
+  EXPECT_FALSE(fake.hand_moving());
+}

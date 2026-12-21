@@ -584,19 +584,31 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
     }
     auto r = read_hand();
     if (!r) {return std::nullopt;}
-    if (std::isfinite(move_floor_mm_) && !closed_during_move_ &&
-      r->width_mm < move_floor_mm_ - config_.still_width_mm)
-    {
-      // A move only opens: narrower than the width read before it was sent is a closing nobody
-      // asked for (HandMoveA has no force ceiling). Stopped at once; the move ends blocked.
-      closed_during_move_ = true;
-      RCLCPP_ERROR(logger_, "The hand closed to %.2f mm during a move sent from %.2f mm: stopping",
-        r->width_mm, move_floor_mm_);
-      HandResult failure = HandResult::kNone;
-      if (!command("HandStop", bcap::empty(), &failure) && failure == HandResult::kNoAnswer) {
-        return std::nullopt;
+    if (std::isfinite(move_widest_mm_)) {
+      if (!closed_during_move_ && r->width_mm < move_widest_mm_ - config_.still_width_mm) {
+        // A move only opens: narrower than the widest read since it was sent is a closing nobody
+        // asked for (HandMoveA has no force ceiling). Blocked at once, whatever follows (a
+        // deactivation keeps it blocked); the move ends blocked.
+        closed_during_move_ = true;
+        RCLCPP_ERROR(logger_, "The hand closed to %.2f mm during a move (widest read %.2f mm): "
+          "stopping, blocked", r->width_mm, move_widest_mm_);
+        std::lock_guard<std::mutex> lock(mutex_);
+        status_ = HandStatus::kBlocked;
+        settle_board();
       }
-      previous.reset();
+      move_widest_mm_ = std::max(move_widest_mm_, r->width_mm);
+      if (closed_during_move_ && !closing_stop_taken_) {
+        // Sent on every read until the controller takes it (a refused HandStop is sent again).
+        HandResult failure = HandResult::kNone;
+        if (command("HandStop", bcap::empty(), &failure)) {
+          closing_stop_taken_ = true;
+        } else if (failure == HandResult::kNoAnswer) {
+          return std::nullopt;
+        } else {
+          RCLCPP_ERROR(logger_, "HandStop after a closing during a move was refused: sent again");
+        }
+        previous.reset();
+      }
     }
     const auto now = Clock::now();
     // Past the deadline is a timeout, even if this late read says still.
@@ -774,17 +786,18 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
       " %").c_str() :
       (std::to_string(static_cast<int>(std::floor(request.force_n))) + " N").c_str());
     sent_ = true;
-    if (now_read) {move_floor_mm_ = now_read->width_mm;}
+    if (now_read) {move_widest_mm_ = now_read->width_mm;}
     closed_during_move_ = false;
+    closing_stop_taken_ = false;
     if (!command(name, args, &failure)) {
-      move_floor_mm_ = kNan;
+      move_widest_mm_ = kNan;
       return Outcome{failure, kNan};
     }
   }
   bool stopped = false, timed_out = false;
   auto r = wait_still(Clock::now() + std::chrono::milliseconds(config_.settle_ms), &stopped,
       &timed_out);
-  move_floor_mm_ = kNan;
+  move_widest_mm_ = kNan;
   if (!r && timed_out && link_.is_open() && !faulted_) {
     // Still moving past its deadline: told to stop (it stays BLOCKED whatever follows).
     HandResult ignored;
@@ -799,7 +812,8 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
       status_ = HandStatus::kBlocked;
       return Outcome{HandResult::kTimedOut, kNan};
     }
-    status_ = HandStatus::kUnknown;
+    // Not finished (deactivated, say). Blocked stays blocked (a closing during the move).
+    if (status_ != HandStatus::kBlocked) {status_ = HandStatus::kUnknown;}
     return Outcome{HandResult::kCancelled, kNan};
   }
   // The read that ended the request is a current read too.

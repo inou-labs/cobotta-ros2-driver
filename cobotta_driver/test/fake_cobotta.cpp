@@ -109,6 +109,15 @@ void FakeCobotta::move_hand_externally(double to_mm, double speed_mm_s)
   hand_started_ns_ = now_ns();
 }
 
+void FakeCobotta::jump_hand_keeping_target(double w)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  advance_hand(now_ns());
+  const bool moving = hand_speed_mm_s_ > 0.0;
+  hand_width_mm_ = hand_from_mm_ = w;
+  if (moving) {hand_started_ns_ = now_ns();} else {hand_to_mm_ = w;}
+}
+
 void FakeCobotta::swallow(const std::string & command)
 {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -295,6 +304,10 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
             return ok({bcap::boolean(busy)});
           }
           if (c == "HandStop") {
+            if (refuse_hand_stops > 0) {
+              refuse_hand_stops -= 1;
+              return fail();
+            }
             if (ignore_hand_stop) {return ok();}
             hand_to_mm_ = hand_from_mm_ = hand_width_mm_;
             hand_speed_mm_s_ = 0.0;
