@@ -211,6 +211,25 @@ void FakeCobotta::session(int fd)
   }
 }
 
+bool FakeCobotta::io(int number) const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = io_.find(number);
+  return it != io_.end() && it->second;
+}
+
+void FakeCobotta::set_io(int number, bool value)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  io_[number] = value;
+}
+
+std::size_t FakeCobotta::io_writes() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return io_writes_;
+}
+
 std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * entered_slave)
 {
   bcap::Reply request;
@@ -307,12 +326,43 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
           joints_deg_[0] += move_on_sys_state_deg;
           return ok({bcap::i4(motors_on ? 0x4 : 0x0)});
         }
+        if (c == "GetCurErrorInfo") {
+          return ok({bcap::variant_array({bcap::i4(error_code), bcap::bstr("fake error")})});
+        }
+        if (c == "GetErrorDescription") {return ok({bcap::bstr("a fake error's text")});}
         if (c == "GetCurErrorCount") {
           bcap::Value n = bcap::i4(errors);
           if (bool_error_count) {n.vt = bcap::kBool; n.numbers = {0.0};}
           return ok({n});
         }
         return fail();
+      }
+    case bcap::kControllerGetVariable: {
+        const std::string name = command_of();
+        if (refuse_io || name.rfind("IO", 0) != 0 || name.size() < 3) {return fail();}
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::uint32_t h = next_variable_++;
+        variables_[h] = std::stoi(name.substr(2));
+        return ok({bcap::ui4(h)});
+      }
+    case bcap::kVariableGetValue:
+    case bcap::kVariablePutValue:
+    case bcap::kVariableRelease: {
+        if (request.values.empty()) {return fail();}
+        const auto h = static_cast<std::uint32_t>(request.values[0].numbers.at(0));
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = variables_.find(h);
+        if (it == variables_.end()) {return fail();}
+        if (func == bcap::kVariableRelease) {
+          variables_.erase(it);
+          return ok();
+        }
+        if (func == bcap::kVariableGetValue) {return ok({bcap::boolean(io_[it->second])});}
+        if (request.values.size() < 2 || request.values[1].vt != bcap::kBool) {return fail();}
+        ++io_writes_;
+        if (!ignore_io_write) {io_[it->second] = request.values[1].numbers.at(0) != 0.0;}
+        drop_reply = swallow_io_write;
+        return ok();
       }
     case bcap::kRobotExecute: {
         const std::string c = command_of();

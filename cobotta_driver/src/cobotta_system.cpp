@@ -632,6 +632,10 @@ return_type CobottaSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
     raise_fault("the hand lost an answer (" + board_->hand_fault() + ")");
     return return_type::ERROR;
   }
+  if (board_ && board_->io_faulted()) {
+    raise_fault("the IO lost an answer (" + board_->io_fault() + ")");
+    return return_type::ERROR;
+  }
   const auto now = Clock::now();
   bool delivered = false;
   if (!link_.in_flight() && mode_ == Mode::kHeld) {send(Ask::kCurJnt);}
@@ -721,7 +725,9 @@ bool CobottaSystem::hand_lets_enter()
       if (config_.with_hand && !board_->hand_registered) {return false;}  // not configured yet
       // A registered hand is believed only while its reads keep coming.
       if (board_->hand_registered && steady_ns() >= board_->hand_fresh_until_ns) {return false;}
-      return !board_->hand_faulted() && !board_->hand_unsettled;
+      // Nor while an output is written and read back, nor after the IO lost an answer.
+      return !board_->hand_faulted() && !board_->hand_unsettled && !board_->io_busy &&
+             !board_->io_faulted();
     };
   // A hand already busy or not known: refused without touching arm_held (a running hand reads
   // arm_held to know it may go on).

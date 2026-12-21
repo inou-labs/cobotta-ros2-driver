@@ -1,0 +1,5 @@
+# IO を一つ読む（取扱説明書の番号）。読みは制限しない。
+uint16 number
+---
+cobotta_msgs/IoResult result
+bool value                    # result が DONE のときだけ意味がある

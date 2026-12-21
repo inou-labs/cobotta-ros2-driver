@@ -16,7 +16,7 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
 find_package(realtime_tools REQUIRED)
 
-add_library(${PROJECT_NAME} SHARED src/cobotta_controller.cpp)
+add_library(${PROJECT_NAME} SHARED src/cobotta_controller.cpp src/cobotta_io_controller.cpp)
 target_include_directories(${PROJECT_NAME} PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)

@@ -6,6 +6,9 @@
 // - The arm enters slave mode only while the hand says it is settled (no hand request running,
 //   and the hand known to be still).
 // - A hand that lost an answer faults the arm too: the whole driver stops (design §5).
+// - The IO component (CobottaIo) writes an output only while the arm says it is held, and the arm
+//   does not enter slave mode while an output is being written and read back; a lost IO answer
+//   faults the arm too.
 //
 // The two checks are crossed: each side first says what it is about to do, then looks at the
 // other (seq_cst atomics), so the hand cannot start while the arm starts entering.
@@ -36,14 +39,22 @@ public:
   // believed only while its reads keep coming (a stalled reader says nothing).
   std::atomic<std::int64_t> hand_fresh_until_ns{0};
 
+  // An output being written and read back (CobottaIo).
+  std::atomic<bool> io_busy{false};
+
   void fault_hand(const std::string & why);
   bool hand_faulted() const {return hand_faulted_;}
   std::string hand_fault() const;
+  void fault_io(const std::string & why);
+  bool io_faulted() const {return io_faulted_;}
+  std::string io_fault() const;
 
 private:
   std::atomic<bool> hand_faulted_{false};
+  std::atomic<bool> io_faulted_{false};
   mutable std::mutex mutex_;
   std::string hand_fault_;
+  std::string io_fault_;
 };
 
 std::int64_t steady_ns();

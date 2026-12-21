@@ -109,6 +109,37 @@ inline hardware_interface::HardwareInfo hand_description(const ParamMap & hardwa
   return hardware_interface::parse_control_resources_from_urdf(urdf).at(0);
 }
 
+inline ParamMap io_params(int port)
+{
+  return {
+    {"robot_ip", "127.0.0.1"},
+    {"port", std::to_string(port)},
+    {"robot_type_name", "CVR038A1-NV6-NN"},
+    {"call_timeout_ms", "100"},
+    {"io_writable_outputs", "24, 25"},
+    {"state_period_ms", "50"},
+  };
+}
+
+inline hardware_interface::HardwareInfo io_description(const ParamMap & hardware)
+{
+  std::string urdf = "<?xml version=\"1.0\"?><robot name=\"cobotta\"><link name=\"base_link\"/>"
+    "<ros2_control name=\"cobotta_io\" type=\"system\"><hardware>"
+    "<plugin>cobotta_driver/CobottaIo</plugin>";
+  for (const auto & [k, v] : hardware) {urdf += "<param name=\"" + k + "\">" + v + "</param>";}
+  urdf += "</hardware><gpio name=\"io\">";
+  for (const char * c : {"request_seq", "request_kind", "request_number", "request_value"}) {
+    urdf += std::string("<command_interface name=\"") + c + "\"/>";
+  }
+  for (const char * st : {"request_done", "request_result", "request_value", "motor_on",
+      "error_count", "error_code", "reading_seq", "faulted"})
+  {
+    urdf += std::string("<state_interface name=\"") + st + "\"/>";
+  }
+  urdf += "</gpio></ros2_control></robot>";
+  return hardware_interface::parse_control_resources_from_urdf(urdf).at(0);
+}
+
 }  // namespace cobotta_driver
 
 #endif  // DESCRIPTION_HPP_

@@ -46,3 +46,10 @@ resume_timeout_s: 1.0            # how long the supervisor's resume holds
 # hand_settle_ms: 900              # a move or grip is not judged before this
 # hand_poll_ms: 50
 # hand_motion_timeout_ms: 15000    # not still by then: blocked
+
+# ---- CobottaIo's hardware parameters (a <ros2_control> of its own, <gpio name="io">) ----
+# The same robot_ip, port, robot_type_name, provider, machine, option and robot_name as the arm.
+# Its own b-CAP connection. Reads any IO; writes only the outputs listed here, while the arm is held.
+# call_timeout_ms: 100             # variables took up to 16.5 ms on the cell's COBOTTA (2026-11-02)
+# io_writable_outputs: ""          # required: the outputs that may be written ("24,25"); "" for none
+# state_period_ms: 200             # how often SysState and the errors are read

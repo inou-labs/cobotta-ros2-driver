@@ -5,7 +5,9 @@
 #   2. the hand moves and grips through ~/hand/move and ~/hand/grip while the arm is held;
 #   3. ~/arm/resume and a trajectory from that start move the arm; meanwhile the hand refuses
 #      (ARM_NOT_HELD);
-#   4. once the trajectory ends and the arm is held again, the hand moves; ~/hand/stop answers.
+#   4. once the trajectory ends and the arm is held again, the hand moves; ~/hand/stop answers;
+#   5. cobotta_controllers/CobottaIoController over the IO component (CobottaIo): ~/state says
+#      the motors are on, ~/io/read reads, ~/io/write writes a listed output and refuses another.
 #
 # Passing here says nothing about the real controller.
 import math
@@ -17,8 +19,8 @@ import time
 import unittest
 
 from builtin_interfaces.msg import Duration
-from cobotta_msgs.msg import HandResult, HandState
-from cobotta_msgs.srv import ArmHold, ArmResume, HandGrip, HandMove, HandStop
+from cobotta_msgs.msg import CobottaState, HandResult, HandState, IoResult
+from cobotta_msgs.srv import ArmHold, ArmResume, HandGrip, HandMove, HandStop, IoRead, IoWrite
 from control_msgs.action import FollowJointTrajectory
 import launch
 import launch.event_handlers
@@ -36,6 +38,10 @@ os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE'] = 'LOCALHOST'
 os.environ['ROS_DOMAIN_ID'] = str(random.randint(150, 200))
 NS = 'cobotta_controllers_test'
 CTRL = f'/{NS}/cobotta_controller'
+IO_CTRL = f'/{NS}/cobotta_io_controller'
+IO_COMMANDS = ['request_seq', 'request_kind', 'request_number', 'request_value']
+IO_STATES = ['request_done', 'request_result', 'request_value', 'motor_on', 'error_count',
+             'error_code', 'reading_seq', 'faulted']
 
 JOINTS = [f'joint_{i}' for i in range(1, 7)]
 HAND_COMMANDS = ['request_seq', 'request_kind', 'request_width_mm', 'request_speed_mm_s',
@@ -62,6 +68,7 @@ def urdf(port):
                 hand_speed_at_full_mm_s='47', hand_max_force_n='10',
                 hand_grip_speed_on_pendant_mm_s='5.5', hand_width_tolerance_mm='1.5',
                 hand_settle_ms='100', hand_poll_ms='20', hand_motion_timeout_ms='15000')
+    io = dict(common, io_writable_outputs='24,25', state_period_ms='50')
 
     def params(p):
         return ''.join(f'<param name="{k}">{v}</param>' for k, v in p.items())
@@ -79,13 +86,19 @@ def urdf(port):
     hand_gpio = ('<gpio name="hand">'
                  + ''.join(f'<command_interface name="{c}"/>' for c in HAND_COMMANDS)
                  + ''.join(f'<state_interface name="{s}"/>' for s in HAND_STATES) + '</gpio>')
+    io_gpio = ('<gpio name="io">'
+               + ''.join(f'<command_interface name="{c}"/>' for c in IO_COMMANDS)
+               + ''.join(f'<state_interface name="{s}"/>' for s in IO_STATES) + '</gpio>')
     return (f'<?xml version="1.0"?><robot name="cobotta">{links}'
             '<ros2_control name="cobotta" type="system"><hardware>'
             f'<plugin>cobotta_driver/CobottaSystem</plugin>{params(arm)}</hardware>'
             f'{joints}{arm_gpio}</ros2_control>'
             '<ros2_control name="cobotta_hand" type="system"><hardware>'
             f'<plugin>cobotta_driver/CobottaHand</plugin>{params(hand)}</hardware>'
-            f'{hand_gpio}</ros2_control></robot>')
+            f'{hand_gpio}</ros2_control>'
+            '<ros2_control name="cobotta_io" type="system"><hardware>'
+            f'<plugin>cobotta_driver/CobottaIo</plugin>{params(io)}</hardware>'
+            f'{io_gpio}</ros2_control></robot>')
 
 
 CONTROLLERS = f"""
@@ -98,6 +111,8 @@ CONTROLLERS = f"""
       type: joint_trajectory_controller/JointTrajectoryController
     cobotta_controller:
       type: cobotta_controllers/CobottaController
+    cobotta_io_controller:
+      type: cobotta_controllers/CobottaIoController
 /{NS}/joint_trajectory_controller:
   ros__parameters:
     joints: {JOINTS}
@@ -107,6 +122,10 @@ CONTROLLERS = f"""
   ros__parameters:
     answer_timeout_s: 20.0
     hold_timeout_s: 2.0
+    state_rate_hz: 20.0
+/{NS}/cobotta_io_controller:
+  ros__parameters:
+    answer_timeout_s: 5.0
     state_rate_hz: 20.0
 """
 
@@ -135,7 +154,7 @@ def generate_test_description():
         spawner = launch_ros.actions.Node(
             package='controller_manager', executable='spawner',
             arguments=['joint_state_broadcaster', 'joint_trajectory_controller',
-                       'cobotta_controller', '-c', f'/{NS}/controller_manager',
+                       'cobotta_controller', 'cobotta_io_controller', '-c', f'/{NS}/controller_manager',
                        '--controller-manager-timeout', '30'],
             output='screen')
         return [rsp, cm, launch.actions.TimerAction(period=2.0, actions=[spawner])]
@@ -156,6 +175,10 @@ class TestControllerWithFake(unittest.TestCase):
         cls.node = rclpy.create_node('test_controller_with_fake')
         cls.positions = None
         cls.hand = None
+        cls.state = None
+        cls.node.create_subscription(CobottaState, f'{IO_CTRL}/state', cls._on_state, 10)
+        cls.io_read = cls.node.create_client(IoRead, f'{IO_CTRL}/io/read')
+        cls.io_write = cls.node.create_client(IoWrite, f'{IO_CTRL}/io/write')
         cls.node.create_subscription(JointState, f'/{NS}/joint_states', cls._on_joints, 10)
         cls.node.create_subscription(HandState, f'{CTRL}/hand/state', cls._on_hand, 10)
         cls.action = ActionClient(
@@ -181,6 +204,10 @@ class TestControllerWithFake(unittest.TestCase):
     @classmethod
     def _on_hand(cls, msg):
         cls.hand = msg
+
+    @classmethod
+    def _on_state(cls, msg):
+        cls.state = msg
 
     def spin_for(self, seconds):
         end = time.monotonic() + seconds
@@ -282,6 +309,23 @@ class TestControllerWithFake(unittest.TestCase):
         self.assertGreater(moving.result().result.width_mm, 15.0)
         self.assertTrue(math.isfinite(self.hand.width_mm))
         self.assertFalse(self.hand.faulted)
+
+        # 6. The IO and the state (the arm is held).
+        self.wait_for('the state', lambda: self.state and self.state.motor_known, 10.0)
+        self.assertTrue(self.state.motor_on)
+        self.assertTrue(self.state.errors_known)
+        self.assertEqual(self.state.error_count, 0)
+        self.assertFalse(self.state.faulted)
+        r = self.call(self.io_read, IoRead.Request(number=9))
+        self.assertEqual(r.result.code, IoResult.DONE, r.result.meaning)
+        self.assertFalse(r.value)
+        w = self.call(self.io_write, IoWrite.Request(number=25, value=True))
+        self.assertEqual(w.result.code, IoResult.DONE, w.result.meaning)
+        self.assertTrue(w.value_read)
+        r = self.call(self.io_read, IoRead.Request(number=25))
+        self.assertTrue(r.value)
+        w = self.call(self.io_write, IoWrite.Request(number=26, value=True))
+        self.assertEqual(w.result.code, IoResult.NOT_ALLOWED, w.result.meaning)
 
 
 @launch_testing.post_shutdown_test()

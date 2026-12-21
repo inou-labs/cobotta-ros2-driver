@@ -1,0 +1,276 @@
+// CobottaIo against the fake COBOTTA: reading and writing IO, the allowlist, the exclusion with
+// the arm, the state reads, and a lost answer.
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <thread>
+
+#include "cobotta_driver/board.hpp"
+#include "cobotta_driver/cobotta_io.hpp"
+#include "cobotta_driver/cobotta_system.hpp"
+#include "description.hpp"
+#include "fake_cobotta.hpp"
+
+using namespace cobotta_driver;
+using hardware_interface::CallbackReturn;
+using hardware_interface::return_type;
+using namespace std::chrono_literals;
+
+namespace
+{
+constexpr int kRead = 1;
+constexpr int kWrite = 2;
+
+int code(IoResult r) {return static_cast<int>(r);}
+
+class CobottaIoTest : public ::testing::Test
+{
+protected:
+  void SetUp() override
+  {
+    board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+    board->arm_present = true;
+    board->arm_held = true;
+    board->arm_held_until_ns = steady_ns() + 600'000'000'000LL;
+  }
+
+  void TearDown() override
+  {
+    hw.reset();
+    board->arm_present = false;
+    board->arm_held = false;
+    for (const char * never : {"Motor", "ClearError", "ManualReset", "ResetStoState",
+        "MotionPreparation", "ExtSpeed"})
+    {
+      EXPECT_EQ(fake.count(never), 0u) << never;
+    }
+  }
+
+  CallbackReturn init(ParamMap params = {}, const std::vector<std::string> & drop = {})
+  {
+    auto p = io_params(fake.port());
+    for (auto & [k, v] : params) {p[k] = v;}
+    for (auto & k : drop) {p.erase(k);}
+    hw = std::make_unique<CobottaIo>();
+    auto r = hw->on_init(io_description(p));
+    if (r != CallbackReturn::SUCCESS) {return r;}
+    states = hw->export_state_interfaces();
+    commands = hw->export_command_interfaces();
+    return r;
+  }
+
+  bool activate()
+  {
+    return hw->on_configure(lifecycle) == CallbackReturn::SUCCESS &&
+           hw->on_activate(lifecycle) == CallbackReturn::SUCCESS;
+  }
+
+  void set(const std::string & name, double v)
+  {
+    for (auto & c : commands) {
+      if (c.get_name() == "io/" + name) {(void)c.set_value(v); return;}
+    }
+    throw std::runtime_error("no command interface " + name);
+  }
+  double get(const std::string & name)
+  {
+    for (auto & s : states) {
+      if (s.get_name() == "io/" + name) {return s.get_value();}
+    }
+    return NAN;
+  }
+
+  bool cycle_until(std::function<bool()> done, std::chrono::milliseconds timeout = 3000ms)
+  {
+    rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+    rclcpp::Duration period(0, 8000000);
+    const auto until = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < until) {
+      last_read = hw->read(time, period);
+      if (done()) {return true;}
+      hw->write(time, period);
+      std::this_thread::sleep_for(8ms);
+    }
+    return false;
+  }
+
+  // One request; its IoResult code (-1: no answer in time).
+  int request(int kind, double number, double value = 0.0)
+  {
+    seq += 1.0;
+    set("request_kind", kind);
+    set("request_number", number);
+    set("request_value", value);
+    set("request_seq", seq);
+    const double s = seq;
+    if (!cycle_until([&] {return get("request_done") == s;})) {return -1;}
+    return static_cast<int>(get("request_result"));
+  }
+
+  FakeCobotta fake;
+  std::shared_ptr<Board> board;
+  std::unique_ptr<CobottaIo> hw;
+  std::vector<hardware_interface::StateInterface> states;
+  std::vector<hardware_interface::CommandInterface> commands;
+  rclcpp_lifecycle::State lifecycle;
+  double seq = 0.0;
+  return_type last_read = return_type::OK;
+};
+
+TEST_F(CobottaIoTest, RefusesToLoadWithoutItsSettings)
+{
+  EXPECT_EQ(init({}, {"io_writable_outputs"}), CallbackReturn::ERROR);
+  EXPECT_EQ(init({{"io_writable_outputs", "24,x"}}), CallbackReturn::ERROR);
+  EXPECT_EQ(init({{"io_writable_outputs", "2048"}}), CallbackReturn::ERROR);
+  EXPECT_EQ(init({{"io_writable_outputs", "-1"}}), CallbackReturn::ERROR);
+  EXPECT_EQ(init({}, {"robot_type_name"}), CallbackReturn::ERROR);
+  EXPECT_EQ(init({{"io_writable_outputs", ""}}), CallbackReturn::SUCCESS);  // none writable
+}
+
+TEST_F(CobottaIoTest, ReadsAnyIo)
+{
+  fake.set_io(9, true);
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kRead, 9), code(IoResult::kDone));
+  EXPECT_EQ(get("request_value"), 1.0);
+  EXPECT_EQ(request(kRead, 10), code(IoResult::kDone));
+  EXPECT_EQ(get("request_value"), 0.0);
+  EXPECT_EQ(fake.io_writes(), 0u);
+}
+
+TEST_F(CobottaIoTest, WritesAListedOutputAndReadsItBack)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kDone));
+  EXPECT_TRUE(fake.io(25));
+  EXPECT_EQ(get("request_value"), 1.0);
+  EXPECT_EQ(request(kWrite, 25, 0.0), code(IoResult::kDone));
+  EXPECT_FALSE(fake.io(25));
+  EXPECT_FALSE(board->io_busy);
+}
+
+TEST_F(CobottaIoTest, RefusesWhatItMustNotWrite)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kWrite, 26, 1.0), code(IoResult::kNotAllowed));  // not listed
+  EXPECT_EQ(request(kWrite, 25, 0.5), code(IoResult::kInvalid));
+  EXPECT_EQ(request(kWrite, 25, NAN), code(IoResult::kInvalid));
+  EXPECT_EQ(request(kRead, 9.5), code(IoResult::kInvalid));
+  EXPECT_EQ(request(kRead, 2048), code(IoResult::kInvalid));
+  EXPECT_EQ(request(3, 25), code(IoResult::kInvalid));
+  EXPECT_EQ(fake.io_writes(), 0u);
+}
+
+TEST_F(CobottaIoTest, WritesNothingWhenNothingIsListed)
+{
+  ASSERT_EQ(init({{"io_writable_outputs", ""}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kWrite, 24, 1.0), code(IoResult::kNotAllowed));
+  EXPECT_EQ(fake.io_writes(), 0u);
+}
+
+TEST_F(CobottaIoTest, DoesNotWriteUnlessTheArmIsHeld)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  board->arm_held = false;
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kArmNotHeld));
+  board->arm_held = true;
+  board->arm_held_until_ns = steady_ns() - 1;  // its loop stopped renewing it
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kArmNotHeld));
+  board->arm_held_until_ns = steady_ns() + 600'000'000'000LL;
+  board->arm_present = false;
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kArmNotHeld));
+  EXPECT_EQ(fake.io_writes(), 0u);
+  EXPECT_FALSE(board->io_busy);
+}
+
+TEST_F(CobottaIoTest, AWriteThatDoesNotTakeIsAMismatch)
+{
+  fake.ignore_io_write = true;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kMismatch));
+  EXPECT_EQ(get("request_value"), 0.0);
+}
+
+TEST_F(CobottaIoTest, ARefusalIsRefused)
+{
+  fake.refuse_io = true;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kRead, 9), code(IoResult::kRefused));
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kRefused));
+  EXPECT_EQ(get("faulted"), 0.0);
+}
+
+TEST_F(CobottaIoTest, ALostAnswerFaultsTheIoAndTheArm)
+{
+  fake.swallow_io_write = true;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kNoAnswer));
+  EXPECT_EQ(get("faulted"), 1.0);
+  EXPECT_EQ(last_read, return_type::ERROR);
+  EXPECT_TRUE(board->io_faulted());
+  EXPECT_FALSE(board->io_busy);
+  // Nothing more is sent.
+  const auto writes = fake.io_writes();
+  EXPECT_EQ(request(kWrite, 24, 1.0), code(IoResult::kNoAnswer));
+  EXPECT_EQ(fake.io_writes(), writes);
+}
+
+TEST_F(CobottaIoTest, ReadsTheControllersState)
+{
+  fake.motors_on = true;
+  fake.errors = 0;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(cycle_until([&] {return get("reading_seq") >= 1.0;}));
+  EXPECT_EQ(get("motor_on"), 1.0);
+  EXPECT_EQ(get("error_count"), 0.0);
+  EXPECT_EQ(get("error_code"), 0.0);
+  fake.motors_on = false;
+  fake.errors = 1;
+  const double now = get("reading_seq");
+  ASSERT_TRUE(cycle_until([&] {return get("reading_seq") >= now + 2.0;}));
+  EXPECT_EQ(get("motor_on"), 0.0);
+  EXPECT_EQ(get("error_count"), 1.0);
+  EXPECT_EQ(get("error_code"), static_cast<double>(fake.error_code.load()));
+  EXPECT_GE(fake.count("GetErrorDescription"), 1u);
+}
+
+TEST_F(CobottaIoTest, AStateOfTheWrongShapeIsNotKnown)
+{
+  fake.bool_error_count = true;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(cycle_until([&] {return get("reading_seq") >= 1.0;}));
+  EXPECT_TRUE(std::isnan(get("error_count")));
+  EXPECT_TRUE(std::isnan(get("error_code")));
+}
+
+TEST_F(CobottaIoTest, ARequestWrittenWhileInactiveIsAnsweredCancelled)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  set("request_kind", kWrite);
+  set("request_number", 25);
+  set("request_value", 1.0);
+  set("request_seq", 1.0);
+  ASSERT_EQ(hw->on_activate(lifecycle), CallbackReturn::SUCCESS);
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  hw->read(time, rclcpp::Duration(0, 8000000));
+  EXPECT_EQ(get("request_done"), 1.0);
+  EXPECT_EQ(get("request_result"), code(IoResult::kCancelled));
+  EXPECT_EQ(fake.io_writes(), 0u);
+}
+
+}  // namespace

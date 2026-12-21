@@ -19,6 +19,19 @@ std::string Board::hand_fault() const
   return hand_fault_;
 }
 
+void Board::fault_io(const std::string & why)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (io_fault_.empty()) {io_fault_ = why;}
+  io_faulted_ = true;
+}
+
+std::string Board::io_fault() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return io_fault_;
+}
+
 std::int64_t steady_ns()
 {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
