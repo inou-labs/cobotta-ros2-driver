@@ -29,7 +29,7 @@ DENSO COBOTTA の ros2_control のハードウェアインタフェース（`cob
 
 ## 手（`cobotta_driver/CobottaHand`、段階 3）
 
-- 腕と別の `<ros2_control>`（`<gpio name="hand">`）で、別の b-CAP 接続。設定は `config/cobotta_hardware_template.yaml` の後半。
+- 腕と別の `<ros2_control>`（`<gpio name="hand">`）で、別の b-CAP 接続。設定は `config/cobotta_hardware_template.yaml` の `hand` の節。
   上限（幅・速さ・力・許容差）が無ければ読み込まない。ペンダントの把持速度が無いか速さの上限を超えれば、把持だけ断る。
 - `HandMoveA`（幅 mm、速さは `hand_speed_at_full_mm_s` に対する整数の %、切り捨て、`Next`）・`HandMoveH`（整数の N、
   切り捨て、閉じる向き `true`、`Next`）・`HandStop`。1 % 未満・1 N 未満は送らずに断る。

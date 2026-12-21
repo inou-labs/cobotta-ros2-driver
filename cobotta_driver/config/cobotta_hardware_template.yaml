@@ -1,57 +1,67 @@
-# CobottaSystem's hardware parameters (the <hardware> <param>s of the ros2_control description).
+# COBOTTA's hardware settings: what cobotta_bringup (launch/cobotta.launch.py) turns into the
+# <hardware> <param>s of the three <ros2_control>s (cobotta_bringup/description.py).
 # A template: the values for THIS room's COBOTTA come from the Web app's cell
 # (cells/examples/real/cobotta.yaml), which says where each was read. Design:
 # docs/cobotta-driver-design.md. Nothing here switches the motors on or clears an error.
-robot_ip: 192.168.56.11          # the controller
-port: 5007                       # b-CAP
-connect_timeout_ms: 2000
-call_timeout_ms: 100             # the communication deadline: a call unanswered this long faults
-read_wait_ms: 6                  # the cycle deadline: how long read() waits within one 8 ms cycle
-robot_type_name: CVR038A1-NV6-NN # what GetRobotTypeName must answer (the model only)
-hand: "true"                     # required: a CobottaHand drives this COBOTTA's hand ("false": none).
-                                 # With a hand, the arm does not enter slave mode until the hand has
-                                 # configured and been read still.
-io: "true"                       # required: a CobottaIo drives this COBOTTA's IO ("false": none).
-                                 # With it, the arm does not enter slave mode until its outputs are read.
-provider: CaoProv.DENSO.VRC
-machine: localhost
-option: ""
-robot_name: Arm
-# What is read before entering slave mode is fixed in the driver (SysState bit 2,
-# GetCurErrorCount), not set here: a description that names them is refused.
-joint_values: 8                  # CurJnt and slvMove carry 8 values on COBOTTA (6 joints + 2)
-max_step_rad: 0.02               # the largest change of a joint's command in one cycle
-still_window_s: 0.3              # still, the supervisor's way (inou_arm_supervisor's still_*)
-still_tolerance_rad: 0.002
-still_max_gap_s: 0.02
-resume_timeout_s: 1.0            # how long the supervisor's resume holds
-# Per joint (<joint> <param>s), in axis order:
-#   axis: 1..6, the controller axis; the i-th joint must say i (two joints swapped are refused)
-#   min_rad, max_rad: the travel the driver allows (inside the URDF's limits; the supervisor's
-#   config/cobotta.yaml holds the same).
 
-# ---- CobottaHand's hardware parameters (a <ros2_control> of its own, <gpio name="hand">) ----
-# The same robot_ip, port, robot_type_name, provider, machine, option and robot_name as the
-# arm (the two are matched by robot_ip:port). Its own b-CAP connection. Values from the cell's
-# gripper section (cells/examples/real/cobotta.yaml, measured 2026-11-02).
-# call_timeout_ms: 100             # reads (HandCurPos, HandBusyState)
-# command_timeout_ms: 200          # HandMoveA / HandMoveH / HandStop with Next (121-131 ms measured)
-# hand_min_width_mm: 0             # closed with nothing held
-# hand_max_width_mm: 29.91         # open
-# hand_max_speed_mm_s: 6           # the fastest a move may be asked for (the cell's limits.gripper.speed_mm_s)
-# hand_speed_at_full_mm_s: 47      # HandMoveA's 100 % (the cell's max_speed_mm_s; the % is truncated)
-# hand_max_force_n: 10             # HandMoveH's force is whole newtons, truncated
-# hand_grip_speed_on_pendant_mm_s: 5.5  # set at the pendant; unset or above the max: no grips
-# hand_width_tolerance_mm: 1.5     # "at the width"; also "closed to the end" (thinner = empty)
-# hand_still_width_mm: 0.05        # reads this close, none busy, for hand_still_min_ms: still
-# hand_still_min_ms: 100           # HandBusyState ends about 40 ms before the fingers stop
-# hand_settle_ms: 900              # a move or grip is not judged before this
-# hand_poll_ms: 50
-# hand_motion_timeout_ms: 15000    # not still by then: blocked
+# ---- CobottaSystem (the arm). The connection keys (robot_ip … robot_name) are written here
+# once; the hand and the IO get the same (the three are matched by robot_ip:port). ----
+arm:
+  robot_ip: 192.168.56.11          # the controller
+  port: 5007                       # b-CAP
+  robot_type_name: CVR038A1-NV6-NN # what GetRobotTypeName must answer (the model only)
+  provider: CaoProv.DENSO.VRC
+  machine: localhost
+  option: ""
+  robot_name: Arm
+  connect_timeout_ms: 2000
+  call_timeout_ms: 100             # the communication deadline: a call unanswered this long faults
+  read_wait_ms: 6                  # the cycle deadline: how long read() waits within one 8 ms cycle
+  hand: "true"                     # a CobottaHand drives this COBOTTA's hand. The arm does not enter
+                                   # slave mode until the hand has configured and been read still.
+                                   # (The driver takes "false" too; cobotta_bringup needs "true".)
+  io: "true"                       # a CobottaIo drives this COBOTTA's IO. The arm does not enter slave
+                                   # mode until its outputs are read. (cobotta_bringup needs "true".)
+  # What is read before entering slave mode is fixed in the driver (SysState bit 2,
+  # GetCurErrorCount), not set here: a description that names them is refused.
+  joint_values: 8                  # CurJnt and slvMove carry 8 values on COBOTTA (6 joints + 2)
+  max_step_rad: 0.02               # the largest change of a joint's command in one cycle
+  still_window_s: 0.3              # still, the supervisor's way (inou_arm_supervisor's still_*)
+  still_tolerance_rad: 0.002
+  still_max_gap_s: 0.02
+  resume_timeout_s: 1.0            # how long the supervisor's resume holds
 
-# ---- CobottaIo's hardware parameters (a <ros2_control> of its own, <gpio name="io">) ----
-# The same robot_ip, port, robot_type_name, provider, machine, option and robot_name as the arm.
-# Its own b-CAP connection. Reads any IO; writes only the outputs listed here, while the arm is held.
-# call_timeout_ms: 100             # variables took up to 16.5 ms on the cell's COBOTTA (2026-11-02)
-# io_writable_outputs: ""          # required: the outputs that may be written ("24,25"); "" for none
-# state_period_ms: 200             # how often SysState and the errors are read
+# ---- Each joint's travel (the <joint> <param>s; axis i is joint_i). Inside the URDF's limits;
+# inou_arm_supervisor's config/cobotta.yaml holds the same. ----
+joints:
+  joint_1: {min_rad: -2.598, max_rad: 2.598}
+  joint_2: {min_rad: -1.027, max_rad: 1.725}
+  joint_3: {min_rad: 0.334, max_rad: 2.423}
+  joint_4: {min_rad: -2.947, max_rad: 2.947}
+  joint_5: {min_rad: -1.638, max_rad: 2.336}
+  joint_6: {min_rad: -2.947, max_rad: 2.947}
+
+# ---- CobottaHand (a <ros2_control> of its own, <gpio name="hand">). Its own b-CAP connection.
+# Values from the cell's gripper section (cells/examples/real/cobotta.yaml, measured 2026-11-02). ----
+hand:
+  call_timeout_ms: 100             # reads (HandCurPos, HandBusyState)
+  command_timeout_ms: 200          # HandMoveA / HandMoveH / HandStop with Next (121-131 ms measured)
+  hand_min_width_mm: 0             # closed with nothing held
+  hand_max_width_mm: 29.91         # open
+  hand_max_speed_mm_s: 6           # the fastest a move may be asked for (the cell's limits.gripper.speed_mm_s)
+  hand_speed_at_full_mm_s: 47      # HandMoveA's 100 % (the cell's max_speed_mm_s; the % is truncated)
+  hand_max_force_n: 10             # HandMoveH's force is whole newtons, truncated
+  hand_grip_speed_on_pendant_mm_s: 5.5  # set at the pendant; leave it out or above the max: no grips
+  hand_width_tolerance_mm: 1.5     # "at the width"; also "closed to the end" (thinner = empty)
+  hand_still_width_mm: 0.05        # reads this close, none busy, for hand_still_min_ms: still
+  hand_still_min_ms: 100           # HandBusyState ends about 40 ms before the fingers stop
+  hand_settle_ms: 900              # a move or grip is not judged before this
+  hand_poll_ms: 50
+  hand_motion_timeout_ms: 15000    # not still by then: blocked
+
+# ---- CobottaIo (a <ros2_control> of its own, <gpio name="io">). Its own b-CAP connection.
+# Reads any IO; writes only the outputs listed here, while the arm is held. ----
+io:
+  call_timeout_ms: 100             # variables took up to 16.5 ms on the cell's COBOTTA (2026-11-02)
+  io_writable_outputs: ""          # the outputs that may be written ("24,25"); "" for none
+  state_period_ms: 200             # how often SysState and the errors are read
