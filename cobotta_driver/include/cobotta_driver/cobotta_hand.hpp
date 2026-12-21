@@ -189,6 +189,10 @@ private:
   double move_widest_mm_ = std::numeric_limits<double>::quiet_NaN();
   bool closed_during_move_ = false;  // worker thread only
   bool closing_stop_taken_ = false;  // worker thread only: a HandStop for it was accepted
+  // Worker thread only: the still read a move's sending step ended on (none: it read none still).
+  // A move that was not sent hands it on to the idle watch, so a change after it is seen.
+  std::optional<Reading> send_step_still_;
+  bool send_step_read_ = false;  // worker thread only: a move's sending step read the hand
   HandStatus status_ = HandStatus::kUnknown;
   bool faulted_ = false;
   std::string fault_;

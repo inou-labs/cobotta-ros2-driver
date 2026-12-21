@@ -312,6 +312,7 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
               refuse_hand_stops -= 1;
               return fail();
             }
+            if (on_hand_stop_taken_refuse_next.exchange(false)) {refuse_hand_stops = 1000000;}
             if (ignore_hand_stop) {return ok();}
             hand_to_mm_ = hand_from_mm_ = hand_width_mm_;
             hand_speed_mm_s_ = 0.0;

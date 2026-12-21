@@ -1201,3 +1201,39 @@ TEST_F(CobottaHandTest, AClosingStopRefusedThenTakenOnDeactivationKeepsItBlocked
   ASSERT_EQ(hw->on_activate(lifecycle), CallbackReturn::SUCCESS);
   EXPECT_EQ(get("status"), 2.0);  // still blocked
 }
+
+TEST_F(CobottaHandTest, AWidthChangedAfterAMoveThatWasNotSentIsSeen)
+{
+  fake.set_hand_width_mm(20.0);
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  EXPECT_EQ(request(kMove, 10.0, 20.0), code(HandResult::kWouldClose));
+  fake.set_hand_width_mm(12.0);  // the pendant, say: still again, at another width
+  // The idle watch goes on from the still read the move ended on, so the change is seen.
+  EXPECT_TRUE(cycle_until([&] {return get("status") != 1.0;}, 2000ms));
+}
+
+TEST_F(CobottaHandTest, AClosingStopTakenOnTheWorkersWayOutIsNotFaultedWhenTheLastIsRefused)
+{
+  fake.set_hand_width_mm(5.0);
+  fake.hand_full_speed_mm_s = 5.0;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  fake.refuse_hand_stops = 1000000;
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 25.0);
+  set("request_speed_mm_s", 5.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  fake.move_hand_externally(2.0, 5.0);
+  ASSERT_TRUE(cycle_until([&] {return get("status") == 2.0;}));
+  // Refused, then the next taken, then refused again: whichever HandStop the worker or the
+  // deactivation sends, one was taken.
+  fake.refuse_hand_stops = 0;
+  fake.on_hand_stop_taken_refuse_next = true;
+  ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  EXPECT_EQ(get("faulted"), 0.0);
+}

@@ -552,7 +552,9 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
         lock.unlock();
         // Deactivated mid-motion: the fingers are told to stop, and nothing more.
         HandResult ignored;
-        if (link_.is_open() && !faulted_) {command("HandStop", bcap::empty(), &ignored);}
+        if (link_.is_open() && !faulted_ && command("HandStop", bcap::empty(), &ignored)) {
+          closing_stop_taken_ = true;  // any HandStop taken stops a closing too
+        }
         return std::nullopt;
       }
       if (stop_pending_) {
@@ -570,6 +572,7 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
         if (failure == HandResult::kNoAnswer) {return std::nullopt;}
       } else {
         *stopped = true;
+        closing_stop_taken_ = true;
       }
       not_before = Clock::now();
       previous.reset();
@@ -586,6 +589,7 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
         if (failure == HandResult::kNoAnswer) {return std::nullopt;}
       } else {
         *stopped = true;
+        closing_stop_taken_ = true;
       }
       not_before = Clock::now();
       previous.reset();
@@ -726,12 +730,27 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
     }
   }
   std::optional<Reading> now_read;
+  send_step_still_.reset();
+  send_step_read_ = false;
   double width_before_mm = kNan;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     width_before_mm = width_mm_;  // read_hand publishes each read into width_mm_
   }
   if (request.kind == kMove) {
+    // Refused at once when it could not be sent anyway (the arm not held, a stop taken): the
+    // reads below take hand_still_min_ms, during which the hand counts as busy and the arm cannot
+    // enter. Looked at again after the reads, right before sending.
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!running_ || stop_pending_) {return Outcome{HandResult::kCancelled, kNan};}
+      const std::int64_t now_ns = steady_ns();
+      if (!board_->arm_present || !board_->arm_held || now_ns >= board_->arm_held_until_ns ||
+        board_->io_faulted())
+      {
+        return Outcome{HandResult::kArmNotHeld, kNan};
+      }
+    }
     // A move only opens (HandMoveA takes no force ceiling). The width that decides it is read
     // right before sending, and read still (two reads hand_still_min_ms apart, as the end of a
     // move is judged), so neither an older read nor one taken while the fingers drift decides
@@ -740,12 +759,15 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
     const auto until = Clock::now() + std::chrono::milliseconds(config_.still_min_ms) +
       2 * max_read_gap();
     std::optional<Reading> since;
+    send_step_read_ = true;
     while (true) {
       auto r = read_hand();  // also published
       if (!r) {return Outcome{HandResult::kNoAnswer, kNan};}
       const bool late = r->at > until;
       if (!late && settled(since, *r)) {
         now_read = r;
+        send_step_still_ = r;
+        send_step_still_->run_last = r->at;
         // This thread does not poll while it runs a request: the still read is a current read.
         std::lock_guard<std::mutex> lock(mutex_);
         board_->hand_fresh_until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -927,9 +949,16 @@ void CobottaHand::worker_loop()
       RCLCPP_INFO(logger_, "Hand request %.0f: result %d, width %.2f mm", request.seq,
         static_cast<int>(o.result), o.width_mm);
       settle_board();
-      // A request never sent leaves the still run as it was (nothing of ours moved), unless its
-      // sending step read the hand (a move): what it saw is not in this run, so it starts over.
-      if (sent_ || request.kind == kMove) {idle_since.reset();}
+      // A request never sent leaves the still run as it was (nothing of ours moved). A move's
+      // sending step read the hand: the still read it ended on goes on as the run (a change after
+      // it is then seen); with none, the hand is not known still until read still again.
+      if (sent_) {
+        idle_since.reset();
+      } else if (send_step_read_) {
+        idle_since = send_step_still_;
+        if (!idle_since && status_ == HandStatus::kReady) {status_ = HandStatus::kUnknown;}
+        settle_board();
+      }
       continue;
     }
     // Idle: read, and once two reads say still, the hand is known (design §5).
