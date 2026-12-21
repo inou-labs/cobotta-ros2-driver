@@ -1058,3 +1058,54 @@ TEST_F(CobottaHandTest, ARefusedStopAfterAClosingDuringAMoveIsSentAgain)
   EXPECT_GE(fake.count("HandStop"), 3u);  // two refused, then taken
   EXPECT_FALSE(fake.hand_moving());
 }
+
+TEST_F(CobottaHandTest, AClosingDuringAMoveWhoseStopIsNeverTakenFaultsTheHand)
+{
+  fake.set_hand_width_mm(5.0);
+  fake.hand_full_speed_mm_s = 5.0;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  fake.refuse_hand_stops = 1000000;
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 25.0);
+  set("request_speed_mm_s", 5.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  fake.move_hand_externally(2.0, 5.0);
+  // Faults at the move's deadline (hand_settle_ms after the travel time), not before.
+  ASSERT_TRUE(cycle_until([&] {return get("faulted") == 1.0;}, 15000ms));
+  EXPECT_TRUE(board->hand_faulted());
+  fake.refuse_hand_stops = 0;
+}
+
+TEST_F(CobottaHandTest, AfterAClosingStopStillnessIsReadOnlyFromReadsAfterTheStop)
+{
+  // The read that found the closing came before the HandStop: it does not count toward stillness.
+  // With a HandStop answered in 80 ms, counting it would end after 2-3 reads (100 ms from that
+  // read); counted from the reads after the stop it takes about 10 (hand_poll_ms 10).
+  fake.set_hand_width_mm(5.0);
+  ASSERT_EQ(init({{"hand_poll_ms", "10"}, {"hand_still_min_ms", "100"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  fake.hand_full_speed_mm_s = 5.0;
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 25.0);
+  set("request_speed_mm_s", 5.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  fake.hand_stop_delay_ms = 80;
+  fake.set_hand_width_mm(3.0);  // closed and still at once
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
+  fake.hand_stop_delay_ms = 0;
+  EXPECT_EQ(get("request_result"), code(HandResult::kBlocked));
+  const auto all = fake.commands();
+  std::size_t last_stop = all.size();
+  for (std::size_t i = 0; i < all.size(); ++i) {if (all[i] == "HandStop") {last_stop = i;}}
+  ASSERT_LT(last_stop, all.size());
+  std::size_t reads_after = 0;
+  for (std::size_t i = last_stop + 1; i < all.size(); ++i) {reads_after += all[i] == "HandCurPos";}
+  EXPECT_GE(reads_after, 7u);
+}

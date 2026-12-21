@@ -584,6 +584,7 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
     }
     auto r = read_hand();
     if (!r) {return std::nullopt;}
+    bool closing_stop_sent_now = false;
     if (std::isfinite(move_widest_mm_)) {
       if (!closed_during_move_ && r->width_mm < move_widest_mm_ - config_.still_width_mm) {
         // A move only opens: narrower than the widest read since it was sent is a closing nobody
@@ -607,6 +608,9 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
         } else {
           RCLCPP_ERROR(logger_, "HandStop after a closing during a move was refused: sent again");
         }
+        // Stillness is judged from reads after the HandStop only (this read came before it).
+        closing_stop_sent_now = true;
+        not_before = Clock::now();
         previous.reset();
       }
     }
@@ -616,6 +620,7 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
       *timed_out = true;
       return std::nullopt;
     }
+    if (closing_stop_sent_now) {continue;}
     if (settled(previous, *r) && now >= not_before) {return r;}
   }
 }
@@ -801,9 +806,16 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
   if (!r && timed_out && link_.is_open() && !faulted_) {
     // Still moving past its deadline: told to stop (it stays BLOCKED whatever follows).
     HandResult ignored;
-    if (!command("HandStop", bcap::empty(), &ignored)) {
+    if (command("HandStop", bcap::empty(), &ignored)) {
+      closing_stop_taken_ = true;
+    } else {
       RCLCPP_ERROR(logger_, "HandStop after a timed-out request was not accepted");
     }
+  }
+  if (closed_during_move_ && !closing_stop_taken_ && !faulted_) {
+    // It closed during a move and the controller never took a HandStop: whether the fingers still
+    // close is not known. The hand (and with it the arm) faults; a person recovers it.
+    lose("the hand closed during a move and no HandStop was accepted");
   }
   std::lock_guard<std::mutex> lock(mutex_);
   if (!r) {

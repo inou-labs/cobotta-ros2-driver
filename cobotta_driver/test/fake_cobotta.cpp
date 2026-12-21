@@ -1,3 +1,4 @@
+#include <thread>
 #include "fake_cobotta.hpp"
 
 #include <arpa/inet.h>
@@ -277,6 +278,9 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
           // Carried out below as usual; only the reply is lost (as when the link drops after the
           // controller acted).
           drop_reply = !swallow_command_.empty() && c == swallow_command_;
+        }
+        if (c == "HandStop" && hand_stop_delay_ms > 0) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(hand_stop_delay_ms.load()));
         }
         if (c == "HandCurPos") {
           std::function<void(int)> hook;

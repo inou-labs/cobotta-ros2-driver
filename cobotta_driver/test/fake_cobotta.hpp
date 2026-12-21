@@ -79,7 +79,8 @@ public:
   std::atomic<int> hand_busy_ends_early_ms{0};
   std::atomic<bool> refuse_hand{false};  // HandMoveA and HandMoveH refused
   std::atomic<bool> ignore_hand_stop{false};  // HandStop answered, the fingers go on
-  std::atomic<int> refuse_hand_stops{0};  // the next this many HandStop are refused (an error)
+  std::atomic<int> refuse_hand_stops{0};
+  std::atomic<int> hand_stop_delay_ms{0};  // HandStop answered this late (outside the fake's lock)  // the next this many HandStop are refused (an error)
   // The fingers are put at this width at once (the pendant, say), and go on toward where the last
   // command sent them, at the same speed.
   void jump_hand_keeping_target(double w);
