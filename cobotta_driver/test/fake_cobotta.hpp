@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -83,6 +84,9 @@ public:
   // Every reply to this Controller_Execute command is lost from now on ("" for none). The command
   // is still carried out (a HandMoveA moves the fingers).
   void swallow(const std::string & command);
+  // Called on each HandCurPos from now on (outside the fake's lock, on its thread), with the
+  // number of HandCurPos since it was set (1 for the first): a point to act at, in order.
+  void on_hand_cur_pos(std::function<void(int)> hook);
 
   // The IO: controller variables "IO<number>" (BOOL).
   bool io(int number) const;
@@ -108,6 +112,9 @@ private:
   std::atomic<bool> running_{true};
   std::thread thread_;
   mutable std::mutex mutex_;
+  std::mutex hook_mutex_;
+  std::function<void(int)> hand_cur_pos_hook_;
+  int hand_cur_pos_count_ = 0;
   std::array<double, 8> joints_deg_{0, 0, 90, 0, 90, 0, 0, 0};
   std::vector<std::string> commands_;
   std::atomic<bool> slave_{false};

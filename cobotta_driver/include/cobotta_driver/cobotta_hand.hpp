@@ -182,6 +182,11 @@ private:
   Clock::time_point last_read_at_{};  // the newest read of any kind (none: the epoch)
   std::mutex send_mutex_;  // held while a move or grip is sent (and by end_worker)
   bool sent_ = false;  // worker thread only: the request being run was sent
+  // Worker thread only: a move's width read right before it was sent (NaN: no move running). A
+  // read narrower than it by more than hand_still_width_mm is a closing the move did not ask for
+  // (the pendant opened the fingers after that read, say): HandStop at once, and blocked.
+  double move_floor_mm_ = std::numeric_limits<double>::quiet_NaN();
+  bool closed_during_move_ = false;  // worker thread only
   HandStatus status_ = HandStatus::kUnknown;
   bool faulted_ = false;
   std::string fault_;

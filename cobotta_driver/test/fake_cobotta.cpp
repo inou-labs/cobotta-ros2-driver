@@ -269,6 +269,16 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
           // controller acted).
           drop_reply = !swallow_command_.empty() && c == swallow_command_;
         }
+        if (c == "HandCurPos") {
+          std::function<void(int)> hook;
+          int n = 0;
+          {
+            std::lock_guard<std::mutex> lock(hook_mutex_);
+            hook = hand_cur_pos_hook_;
+            n = ++hand_cur_pos_count_;
+          }
+          if (hook) {hook(n);}
+        }
         if (c.rfind("Hand", 0) == 0) {
           std::lock_guard<std::mutex> lock(mutex_);
           const std::int64_t t = now_ns();
@@ -435,6 +445,13 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
     default:
       return fail();
   }
+}
+
+void FakeCobotta::on_hand_cur_pos(std::function<void(int)> hook)
+{
+  std::lock_guard<std::mutex> lock(hook_mutex_);
+  hand_cur_pos_hook_ = std::move(hook);
+  hand_cur_pos_count_ = 0;
 }
 
 }  // namespace cobotta_driver

@@ -894,18 +894,18 @@ TEST_F(CobottaHandTest, AMoveWithinTheToleranceOfTheWidthReadNowIsDoneWithoutSen
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
 }
 
-TEST_F(CobottaHandTest, AWidthChangedRightBeforeTheRequestNeverLetsAClosingMoveBeSent)
+// The sending step reads the width at least twice (two still reads hand_still_min_ms apart): the
+// second HandCurPos after a request is written is in that step (at most one poll is in flight).
+TEST_F(CobottaHandTest, AWidthChangedWhileTheSendingStepReadsItIsNotSentIfItWouldClose)
 {
   fake.set_hand_width_mm(5.0);
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
-  // Widened by something the driver did not do, right before the request. Whether the poll or the
-  // sending step reads it first is not controlled: either way the 10 mm move is not sent (the poll
-  // takes ready away; the sending step finds it narrower than the width read still now).
-  fake.set_hand_width_mm(20.0);
-  const int r = request(kMove, 10.0, 20.0);
-  EXPECT_TRUE(r == code(HandResult::kWouldClose) || r == code(HandResult::kNotReady)) << r;
+  // Widened by something the driver did not do, while the sending step reads: it reads still
+  // again at the new width, and a move to 10 mm would close.
+  fake.on_hand_cur_pos([&](int n) {if (n == 2) {fake.set_hand_width_mm(20.0);}});
+  EXPECT_EQ(request(kMove, 10.0, 20.0), code(HandResult::kWouldClose));
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
 }
 
@@ -915,20 +915,19 @@ TEST_F(CobottaHandTest, AStopTakenWhileTheWidthIsReadBeforeAMoveCancelsIt)
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
-  fake.reply_delay_ms = 30;  // the reads in the sending step take a while
+  std::atomic<bool> now{false};
+  fake.on_hand_cur_pos([&](int n) {if (n == 2) {now = true;}});
   seq += 1.0;
   set("request_kind", kMove);
   set("request_width_mm", 20.0);
   set("request_speed_mm_s", 20.0);
   set("request_seq", seq);
-  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
-  rclcpp::Duration period(0, 8000000);
-  hw->write(time, period);
-  std::this_thread::sleep_for(40ms);  // in the middle of the reads
-  set("stop_seq", 1.0);
-  hw->write(time, period);
-  fake.reply_delay_ms = 0;
-  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
+  bool stop_written = false;
+  ASSERT_TRUE(cycle_until([&] {
+      if (now && !stop_written) {set("stop_seq", 1.0); stop_written = true;}
+      return get("request_done") == seq;
+    }));
+  EXPECT_TRUE(stop_written);
   EXPECT_EQ(get("request_result"), code(HandResult::kCancelled));
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
 }
@@ -939,19 +938,57 @@ TEST_F(CobottaHandTest, AnArmLostWhileTheWidthIsReadBeforeAMoveRefusesIt)
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
   ASSERT_TRUE(ready());
-  fake.reply_delay_ms = 30;
-  seq += 1.0;
+  // The arm faults while the sending step reads the width: looked at again after the reads.
+  fake.on_hand_cur_pos([&](int n) {if (n == 2) {board->arm_held = false;}});
+  EXPECT_EQ(request(kMove, 20.0, 20.0), code(HandResult::kArmNotHeld));
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
+}
+
+TEST_F(CobottaHandTest, ADeactivationWhileTheWidthIsReadBeforeAMoveSendsNothing)
+{
+  fake.set_hand_width_mm(0.0);
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  std::thread deactivating;
+  std::atomic<bool> deactivated{false};
+  fake.on_hand_cur_pos([&](int n) {
+      if (n == 2) {
+        deactivating = std::thread([&] {(void)hw->on_deactivate(lifecycle); deactivated = true;});
+      }
+    });
   set("request_kind", kMove);
   set("request_width_mm", 20.0);
   set("request_speed_mm_s", 20.0);
-  set("request_seq", seq);
+  set("request_seq", 1.0);
   rclcpp::Time time(0, 0, RCL_STEADY_TIME);
   rclcpp::Duration period(0, 8000000);
-  hw->write(time, period);
-  std::this_thread::sleep_for(40ms);
-  board->arm_held = false;  // the arm faulted while the width was read
-  fake.reply_delay_ms = 0;
-  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
-  EXPECT_EQ(get("request_result"), code(HandResult::kArmNotHeld));
+  hw->write(time, period);  // taken; the worker runs it and reads the width
+  const auto until = std::chrono::steady_clock::now() + 5s;
+  while (!deactivated && std::chrono::steady_clock::now() < until) {std::this_thread::sleep_for(5ms);}
+  if (deactivating.joinable()) {deactivating.join();}
+  fake.on_hand_cur_pos(nullptr);
+  ASSERT_TRUE(deactivated);
+  std::this_thread::sleep_for(100ms);
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
+}
+
+TEST_F(CobottaHandTest, AClosingDuringAMoveStopsItAtOnceAndBlocks)
+{
+  fake.set_hand_width_mm(5.0);
+  fake.hand_full_speed_mm_s = 5.0;  // slow: room to close it from outside meanwhile
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 25.0);
+  set("request_speed_mm_s", 5.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  fake.move_hand_externally(2.0, 20.0);  // the pendant closes it, say
+  ASSERT_TRUE(cycle_until([&] {return get("request_done") == seq;}));
+  EXPECT_EQ(get("request_result"), code(HandResult::kBlocked));
+  EXPECT_GE(fake.count("HandStop"), 1u);
+  EXPECT_EQ(get("status"), 2.0);
 }
