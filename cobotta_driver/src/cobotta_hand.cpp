@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 #include "pluginlib/class_list_macros.hpp"
 
@@ -258,10 +259,18 @@ CallbackReturn CobottaHand::on_deactivate(const rclcpp_lifecycle::State &)
     // on the way out. Whether it stopped is not read; the next start reads it before anything
     // moves.
     HandResult failure = HandResult::kNone;
-    if (!command("HandStop", bcap::empty(), &failure)) {
+    if (command("HandStop", bcap::empty(), &failure)) {
+      closing_stop_taken_ = true;  // the worker has ended: this thread owns it now
+    } else {
       RCLCPP_WARN(logger_, "HandStop on deactivating was not taken");
     }
   }
+  if (closed_during_move_ && !closing_stop_taken_ && !faulted_) {
+    // It closed during a move and no HandStop was ever taken (this one neither): whether the
+    // fingers still close is not known.
+    lose("the hand closed during a move and no HandStop was accepted");
+  }
+  closed_during_move_ = false;
   if (stop_asked) {
     // Sent (if it could be), but not seen to stop: not done (NO_ANSWER only for a lost answer).
     std::lock_guard<std::mutex> lock(mutex_);
@@ -457,6 +466,7 @@ std::optional<CobottaHand::Reading> CobottaHand::read_hand()
     return std::nullopt;
   }
   out.width_mm = *width;
+  out.at = Clock::now();  // when the width was read (HandBusyState may answer later)
   if (out.width_mm < config_.min_width_mm - config_.width_tolerance_mm ||
     out.width_mm > config_.max_width_mm + config_.width_tolerance_mm)
   {
@@ -471,7 +481,6 @@ std::optional<CobottaHand::Reading> CobottaHand::read_hand()
     return std::nullopt;
   }
   out.moving = *busy != 0.0;
-  out.at = Clock::now();
   publish(out);
   return out;
 }
@@ -543,7 +552,9 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
         lock.unlock();
         // Deactivated mid-motion: the fingers are told to stop, and nothing more.
         HandResult ignored;
-        if (link_.is_open() && !faulted_) {command("HandStop", bcap::empty(), &ignored);}
+        if (link_.is_open() && !faulted_ && command("HandStop", bcap::empty(), &ignored)) {
+          closing_stop_taken_ = true;  // any HandStop taken stops a closing too
+        }
         return std::nullopt;
       }
       if (stop_pending_) {
@@ -561,6 +572,7 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
         if (failure == HandResult::kNoAnswer) {return std::nullopt;}
       } else {
         *stopped = true;
+        closing_stop_taken_ = true;
       }
       not_before = Clock::now();
       previous.reset();
@@ -577,18 +589,50 @@ std::optional<CobottaHand::Reading> CobottaHand::wait_still_reading(
         if (failure == HandResult::kNoAnswer) {return std::nullopt;}
       } else {
         *stopped = true;
+        closing_stop_taken_ = true;
       }
       not_before = Clock::now();
       previous.reset();
     }
     auto r = read_hand();
     if (!r) {return std::nullopt;}
+    bool closing_stop_sent_now = false;
+    if (std::isfinite(move_widest_mm_)) {
+      if (!closed_during_move_ && r->width_mm < move_widest_mm_ - config_.still_width_mm) {
+        // A move only opens: narrower than the widest read since it was sent is a closing nobody
+        // asked for (HandMoveA has no force ceiling). Blocked at once, whatever follows (a
+        // deactivation keeps it blocked); the move ends blocked.
+        closed_during_move_ = true;
+        RCLCPP_ERROR(logger_, "The hand closed to %.2f mm during a move (widest read %.2f mm): "
+          "stopping, blocked", r->width_mm, move_widest_mm_);
+        std::lock_guard<std::mutex> lock(mutex_);
+        status_ = HandStatus::kBlocked;
+        settle_board();
+      }
+      move_widest_mm_ = std::max(move_widest_mm_, r->width_mm);
+      if (closed_during_move_ && !closing_stop_taken_) {
+        // Sent on every read until the controller takes it (a refused HandStop is sent again).
+        HandResult failure = HandResult::kNone;
+        if (command("HandStop", bcap::empty(), &failure)) {
+          closing_stop_taken_ = true;
+        } else if (failure == HandResult::kNoAnswer) {
+          return std::nullopt;
+        } else {
+          RCLCPP_ERROR(logger_, "HandStop after a closing during a move was refused: sent again");
+        }
+        // Stillness is judged from reads after the HandStop only (this read came before it).
+        closing_stop_sent_now = true;
+        not_before = Clock::now();
+        previous.reset();
+      }
+    }
     const auto now = Clock::now();
     // Past the deadline is a timeout, even if this late read says still.
     if (now > deadline) {
       *timed_out = true;
       return std::nullopt;
     }
+    if (closing_stop_sent_now) {continue;}
     if (settled(previous, *r) && now >= not_before) {return r;}
   }
 }
@@ -685,6 +729,70 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
       return Outcome{HandResult::kNotReady, kNan};
     }
   }
+  std::optional<Reading> now_read;
+  send_step_still_.reset();
+  send_step_read_ = false;
+  double width_before_mm = kNan;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    width_before_mm = width_mm_;  // read_hand publishes each read into width_mm_
+  }
+  if (request.kind == kMove) {
+    // Refused at once when it could not be sent anyway (the arm not held, a stop taken): the
+    // reads below take hand_still_min_ms, during which the hand counts as busy and the arm cannot
+    // enter. Looked at again after the reads, right before sending.
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!running_ || stop_pending_) {return Outcome{HandResult::kCancelled, kNan};}
+      const std::int64_t now_ns = steady_ns();
+      if (!board_->arm_present || !board_->arm_held || now_ns >= board_->arm_held_until_ns ||
+        board_->io_faulted())
+      {
+        return Outcome{HandResult::kArmNotHeld, kNan};
+      }
+    }
+    // A move only opens (HandMoveA takes no force ceiling). The width that decides it is read
+    // right before sending, and read still (two reads hand_still_min_ms apart, as the end of a
+    // move is judged), so neither an older read nor one taken while the fingers drift decides
+    // the direction. It is read before send_mutex_ is taken (a deactivation waits on that lock);
+    // the stop, the running state, the arm and the freshness are all looked at again after it.
+    const auto until = Clock::now() + std::chrono::milliseconds(config_.still_min_ms) +
+      2 * max_read_gap();
+    std::optional<Reading> since;
+    send_step_read_ = true;
+    while (true) {
+      auto r = read_hand();  // also published
+      if (!r) {return Outcome{HandResult::kNoAnswer, kNan};}
+      const bool late = r->at > until;
+      if (!late && settled(since, *r)) {
+        now_read = r;
+        send_step_still_ = r;
+        send_step_still_->run_last = r->at;
+        // This thread does not poll while it runs a request: the still read is a current read.
+        std::lock_guard<std::mutex> lock(mutex_);
+        board_->hand_fresh_until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+          (r->at + max_read_gap()).time_since_epoch()).count();
+        break;
+      }
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // What the read says goes into the state first, so a stop or a deactivation taken now does
+        // not leave READY on a hand seen moving (and the deactivation then stops it).
+        const bool moved = r->moving || !std::isfinite(width_before_mm) ||
+          std::fabs(r->width_mm - width_before_mm) > config_.still_width_mm;
+        if (moved && status_ == HandStatus::kReady) {
+          status_ = HandStatus::kUnknown;
+          settle_board();
+        }
+        if (!running_ || stop_pending_) {return Outcome{HandResult::kCancelled, kNan};}
+        if (r->moving || late) {
+          status_ = HandStatus::kUnknown;
+          return Outcome{HandResult::kNotReady, kNan};
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(config_.poll_ms));
+    }
+  }
   // Said first, then the arm looked at (the arm does the same the other way round): the hand does
   // not start while the arm enters slave mode.
   board_->hand_unsettled = true;
@@ -708,6 +816,17 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
         return Outcome{HandResult::kNotReady, kNan};
       }
     }
+    if (now_read) {
+      // Within the tolerance it is already there: nothing is sent.
+      if (std::fabs(now_read->width_mm - request.width_mm) <= config_.width_tolerance_mm) {
+        return Outcome{HandResult::kDone, now_read->width_mm};
+      }
+      if (request.width_mm < now_read->width_mm) {
+        RCLCPP_WARN(logger_, "Hand request %.0f: %.2f mm is narrower than %.2f mm read now: not sent",
+          request.seq, request.width_mm, now_read->width_mm);
+        return Outcome{HandResult::kWouldClose, now_read->width_mm};
+      }
+    }
     RCLCPP_INFO(logger_, "Hand request %.0f: sending %s %s", request.seq, name.c_str(),
       request.kind == kMove ?
       ("width " + std::to_string(request.width_mm) + " mm at " +
@@ -715,17 +834,32 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
       " %").c_str() :
       (std::to_string(static_cast<int>(std::floor(request.force_n))) + " N").c_str());
     sent_ = true;
-    if (!command(name, args, &failure)) {return Outcome{failure, kNan};}
+    if (now_read) {move_widest_mm_ = now_read->width_mm;}
+    closed_during_move_ = false;
+    closing_stop_taken_ = false;
+    if (!command(name, args, &failure)) {
+      move_widest_mm_ = kNan;
+      return Outcome{failure, kNan};
+    }
   }
   bool stopped = false, timed_out = false;
   auto r = wait_still(Clock::now() + std::chrono::milliseconds(config_.settle_ms), &stopped,
       &timed_out);
+  move_widest_mm_ = kNan;
   if (!r && timed_out && link_.is_open() && !faulted_) {
     // Still moving past its deadline: told to stop (it stays BLOCKED whatever follows).
     HandResult ignored;
-    if (!command("HandStop", bcap::empty(), &ignored)) {
+    if (command("HandStop", bcap::empty(), &ignored)) {
+      closing_stop_taken_ = true;
+    } else {
       RCLCPP_ERROR(logger_, "HandStop after a timed-out request was not accepted");
     }
+  }
+  if (timed_out && closed_during_move_ && !closing_stop_taken_ && !faulted_) {
+    // It closed during a move and the controller never took a HandStop by the deadline: whether
+    // the fingers still close is not known. The hand (and with it the arm) faults; a person
+    // recovers it. (Ended by a deactivation instead, the deactivation's HandStop decides.)
+    lose("the hand closed during a move and no HandStop was accepted");
   }
   std::lock_guard<std::mutex> lock(mutex_);
   if (!r) {
@@ -734,12 +868,19 @@ CobottaHand::Outcome CobottaHand::run(const Request & request)
       status_ = HandStatus::kBlocked;
       return Outcome{HandResult::kTimedOut, kNan};
     }
-    status_ = HandStatus::kUnknown;
+    // Not finished (deactivated, say). Blocked stays blocked (a closing during the move).
+    if (status_ != HandStatus::kBlocked) {status_ = HandStatus::kUnknown;}
     return Outcome{HandResult::kCancelled, kNan};
   }
   // The read that ended the request is a current read too.
   board_->hand_fresh_until_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
     (r->at + max_read_gap()).time_since_epoch()).count();
+  if (closed_during_move_) {
+    // It closed during a move (stopped at once): not moved again, nor the arm entered, until a
+    // person has looked.
+    status_ = HandStatus::kBlocked;
+    return Outcome{HandResult::kBlocked, r->width_mm};
+  }
   if (stopped) {return Outcome{HandResult::kStopped, r->width_mm};}
   if (request.kind == kMove) {
     if (std::fabs(r->width_mm - request.width_mm) <= config_.width_tolerance_mm) {
@@ -808,8 +949,16 @@ void CobottaHand::worker_loop()
       RCLCPP_INFO(logger_, "Hand request %.0f: result %d, width %.2f mm", request.seq,
         static_cast<int>(o.result), o.width_mm);
       settle_board();
-      // A request never sent leaves the still run as it was (nothing of ours moved).
-      if (sent_) {idle_since.reset();}
+      // A request never sent leaves the still run as it was (nothing of ours moved). A move's
+      // sending step read the hand: the still read it ended on goes on as the run (a change after
+      // it is then seen); with none, the hand is not known still until read still again.
+      if (sent_) {
+        idle_since.reset();
+      } else if (send_step_read_) {
+        idle_since = send_step_still_;
+        if (!idle_since && status_ == HandStatus::kReady) {status_ = HandStatus::kUnknown;}
+        settle_board();
+      }
       continue;
     }
     // Idle: read, and once two reads say still, the hand is known (design §5).

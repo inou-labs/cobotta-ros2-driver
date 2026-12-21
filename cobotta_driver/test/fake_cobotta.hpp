@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdint>
 #include <map>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -78,11 +79,21 @@ public:
   std::atomic<int> hand_busy_ends_early_ms{0};
   std::atomic<bool> refuse_hand{false};  // HandMoveA and HandMoveH refused
   std::atomic<bool> ignore_hand_stop{false};  // HandStop answered, the fingers go on
+  std::atomic<int> refuse_hand_stops{0};
+  std::atomic<int> hand_stop_delay_ms{0};
+  // Once a HandStop is taken, every later one is refused.
+  std::atomic<bool> on_hand_stop_taken_refuse_next{false};  // HandStop answered this late (outside the fake's lock)  // the next this many HandStop are refused (an error)
+  // The fingers are put at this width at once (the pendant, say), and go on toward where the last
+  // command sent them, at the same speed.
+  void jump_hand_keeping_target(double w);
   // The fingers move without a command (from the pendant, say).
   void move_hand_externally(double to_mm, double speed_mm_s);
   // Every reply to this Controller_Execute command is lost from now on ("" for none). The command
   // is still carried out (a HandMoveA moves the fingers).
   void swallow(const std::string & command);
+  // Called on each HandCurPos from now on (outside the fake's lock, on its thread), with the
+  // number of HandCurPos since it was set (1 for the first): a point to act at, in order.
+  void on_hand_cur_pos(std::function<void(int)> hook);
 
   // The IO: controller variables "IO<number>" (BOOL).
   bool io(int number) const;
@@ -108,6 +119,9 @@ private:
   std::atomic<bool> running_{true};
   std::thread thread_;
   mutable std::mutex mutex_;
+  std::mutex hook_mutex_;
+  std::function<void(int)> hand_cur_pos_hook_;
+  int hand_cur_pos_count_ = 0;
   std::array<double, 8> joints_deg_{0, 0, 90, 0, 90, 0, 0, 0};
   std::vector<std::string> commands_;
   std::atomic<bool> slave_{false};

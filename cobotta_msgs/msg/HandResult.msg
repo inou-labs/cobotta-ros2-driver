@@ -14,6 +14,7 @@ uint8 NO_ANSWER = 11          # 返事が無くなった。ドライバは止ま
 uint8 TIMED_OUT = 12          # hand_motion_timeout_ms のうちに止まらなかった（BLOCKED になる）
 uint8 STOPPED = 13            # 動いている途中で止める依頼が来て、止まったと読めた。止まった所にいる
 uint8 CANCELLED = 14          # 終わらなかった：deactivate された、始める前に止める依頼が来た（始めていない）、保持が再開を取り消した
+uint8 WOULD_CLOSE = 15         # 移動が、送る直前に読んだ幅より狭い（閉じる向き）。HandMoveA は力の上限を取らないので送らない（始めていない）
 uint8 NOT_ANSWERED_BY_HARDWARE = 100  # ハードウェアが時間内に答えなかった（このコントローラが動いていない場合も）。走ったかは分からない
 
 uint8 code

@@ -7,7 +7,7 @@
 
 | 名前 | 型 | 何をするか |
 | --- | --- | --- |
-| `~/hand/move` | `cobotta_msgs/srv/HandMove` | 幅 mm・速さ mm/s へ。腕が保持されていて手が READY のときだけ |
+| `~/hand/move` | `cobotta_msgs/srv/HandMove` | 幅 mm・速さ mm/s へ。腕が保持されていて手が READY のときだけ。**開く向きだけ**：送る直前に読んだ幅より狭ければ送らずに `WOULD_CLOSE`、許容の内なら送らずに `DONE`（`HandMoveA` は力の上限を取らない。閉じるのは `~/hand/grip`） |
 | `~/hand/grip` | `cobotta_msgs/srv/HandGrip` | 力 N で閉じる。`GRIPPED`（手前で止まった）か `EMPTY`（閉じ切った） |
 | `~/hand/stop` | `cobotta_msgs/srv/HandStop` | いつでも受ける。動いている依頼は `STOPPED` で終わる |
 | `~/arm/hold` | `cobotta_msgs/srv/ArmHold` | `arm/hold_request` を進め、`arm/held` が 1 になるまで待つ |

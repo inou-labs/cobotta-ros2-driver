@@ -1,3 +1,4 @@
+#include <thread>
 #include "fake_cobotta.hpp"
 
 #include <arpa/inet.h>
@@ -107,6 +108,15 @@ void FakeCobotta::move_hand_externally(double to_mm, double speed_mm_s)
   hand_to_mm_ = to_mm;
   hand_speed_mm_s_ = speed_mm_s;
   hand_started_ns_ = now_ns();
+}
+
+void FakeCobotta::jump_hand_keeping_target(double w)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  advance_hand(now_ns());
+  const bool moving = hand_speed_mm_s_ > 0.0;
+  hand_width_mm_ = hand_from_mm_ = w;
+  if (moving) {hand_started_ns_ = now_ns();} else {hand_to_mm_ = w;}
 }
 
 void FakeCobotta::swallow(const std::string & command)
@@ -269,6 +279,19 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
           // controller acted).
           drop_reply = !swallow_command_.empty() && c == swallow_command_;
         }
+        if (c == "HandStop" && hand_stop_delay_ms > 0) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(hand_stop_delay_ms.load()));
+        }
+        if (c == "HandCurPos") {
+          std::function<void(int)> hook;
+          int n = 0;
+          {
+            std::lock_guard<std::mutex> lock(hook_mutex_);
+            hook = hand_cur_pos_hook_;
+            n = ++hand_cur_pos_count_;
+          }
+          if (hook) {hook(n);}
+        }
         if (c.rfind("Hand", 0) == 0) {
           std::lock_guard<std::mutex> lock(mutex_);
           const std::int64_t t = now_ns();
@@ -285,6 +308,11 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
             return ok({bcap::boolean(busy)});
           }
           if (c == "HandStop") {
+            if (refuse_hand_stops > 0) {
+              refuse_hand_stops -= 1;
+              return fail();
+            }
+            if (on_hand_stop_taken_refuse_next.exchange(false)) {refuse_hand_stops = 1000000;}
             if (ignore_hand_stop) {return ok();}
             hand_to_mm_ = hand_from_mm_ = hand_width_mm_;
             hand_speed_mm_s_ = 0.0;
@@ -294,6 +322,8 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
               const double object = hand_object_mm;
               // Closing onto something: stops at it.
               if (object >= 0.0 && to_mm < object && hand_width_mm_ >= object) {to_mm = object;}
+              // Opening onto something (held from inside, say): stops at it too.
+              if (object >= 0.0 && to_mm > object && hand_width_mm_ <= object) {to_mm = object;}
               hand_from_mm_ = hand_width_mm_;
               hand_to_mm_ = to_mm;
               hand_speed_mm_s_ = speed;
@@ -433,6 +463,13 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
     default:
       return fail();
   }
+}
+
+void FakeCobotta::on_hand_cur_pos(std::function<void(int)> hook)
+{
+  std::lock_guard<std::mutex> lock(hook_mutex_);
+  hand_cur_pos_hook_ = std::move(hook);
+  hand_cur_pos_count_ = 0;
 }
 
 }  // namespace cobotta_driver

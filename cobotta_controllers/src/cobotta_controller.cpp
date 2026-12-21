@@ -62,12 +62,13 @@ std::string meaning_of(std::uint8_t code)
     case HandResult::NOT_READY: return "the hand is not known to be still, or is blocked";
     case HandResult::GRIP_NOT_ALLOWED: return "the pendant's grip speed is not in the settings, or is above the speed limit";
     case HandResult::REFUSED: return "the controller refused it";
-    case HandResult::BLOCKED: return "the hand came to rest short of the width: blocked until a person looks and the driver is started again";
+    case HandResult::BLOCKED: return "the hand came to rest short of the width, or closed during a move (a move only opens) and was stopped: blocked until a person looks and the driver is started again";
     case HandResult::GRIPPED: return "came to rest before closing to the end (an observation: whether it holds the right thing is not said)";
     case HandResult::EMPTY: return "closed to the end: nothing is held";
     case HandResult::NO_ANSWER: return "an answer was lost: the driver stopped; a person power-cycles the controller and starts it again";
     case HandResult::TIMED_OUT: return "not still in time: blocked until a person looks";
     case HandResult::STOPPED: return "a stop came during it; it is at rest where it stopped";
+    case HandResult::WOULD_CLOSE: return "not sent: narrower than the width read right before sending (a move takes no force ceiling, so it only opens; close with a grip)";
     case HandResult::CANCELLED: return "not finished: the hand was deactivated, a stop came before it started (it was not started), or a hold cancelled a resume";
     case HandResult::NOT_ANSWERED_BY_HARDWARE: return "the hardware did not answer in time (or this controller is not active); whether it ran is unknown";
   }

@@ -252,12 +252,15 @@ class TestControllerWithFake(unittest.TestCase):
         self.assertTrue(held.held, held.message)
         self.spin_for(0.5)
 
-        # 2. The hand while the arm is held.
+        # 2. The hand while the arm is held. A move only opens (HandMoveA takes no force
+        #    ceiling): narrower than open is not sent; it closes with a grip, then opens.
+        r = self.hand_move(20.0, 20.0).result
+        self.assertEqual(r.code, HandResult.WOULD_CLOSE, r.meaning)
+        r = self.call(self.grip, HandGrip.Request(force_n=5.0)).result
+        self.assertEqual(r.code, HandResult.EMPTY, r.meaning)
         r = self.hand_move(20.0, 20.0).result
         self.assertEqual(r.code, HandResult.DONE, r.meaning)
         self.assertAlmostEqual(r.width_mm, 20.0, delta=1.5)
-        r = self.call(self.grip, HandGrip.Request(force_n=5.0)).result
-        self.assertEqual(r.code, HandResult.EMPTY, r.meaning)
         r = self.hand_move(29.91, 47.0).result
         self.assertEqual(r.code, HandResult.DONE, r.meaning)
 
@@ -291,13 +294,17 @@ class TestControllerWithFake(unittest.TestCase):
         self.wait_for('held again', lambda: self.hand and self.hand.arm_held, 5.0)
         # The hand moves only once the held arm has also been read still (still_window_s).
         self.spin_for(0.5)
+        r = self.call(self.grip, HandGrip.Request(force_n=5.0)).result
+        self.assertEqual(r.code, HandResult.EMPTY, r.meaning)
         r = self.hand_move(25.0, 20.0).result
         self.assertEqual(r.code, HandResult.DONE, r.meaning)
+        r = self.call(self.grip, HandGrip.Request(force_n=5.0)).result
+        self.assertEqual(r.code, HandResult.EMPTY, r.meaning)
 
         # 5. A stop while a slow move waits for its answer: taken at once (the move's service
         #    holds no executor thread), and the move ends STOPPED.
         self.assertTrue(self.move.wait_for_service(timeout_sec=5.0))
-        moving = self.move.call_async(HandMove.Request(width_mm=0.0, speed_mm_s=1.0))
+        moving = self.move.call_async(HandMove.Request(width_mm=29.91, speed_mm_s=1.0))
         self.wait_for('the slow move', lambda: self.hand and self.hand.moving, 5.0)
         r = self.call(self.stop, HandStop.Request(), timeout=5.0).result
         self.assertEqual(r.code, HandResult.DONE, r.meaning)
@@ -306,7 +313,7 @@ class TestControllerWithFake(unittest.TestCase):
         self.assertIsNotNone(moving.result(), 'the move did not answer')
         self.assertEqual(moving.result().result.code, HandResult.STOPPED,
                          moving.result().result.meaning)
-        self.assertGreater(moving.result().result.width_mm, 15.0)
+        self.assertLess(moving.result().result.width_mm, 15.0)
         self.assertTrue(math.isfinite(self.hand.width_mm))
         self.assertFalse(self.hand.faulted)
 
