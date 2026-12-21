@@ -515,6 +515,24 @@ TEST_F(CobottaSystemTest, DoesNotEnterWhileTheOutputsAreNotKnown)
   board->io_unsettled = false;
 }
 
+TEST_F(CobottaSystemTest, WithIoDoesNotEnterBeforeTheIoIsThere)
+{
+  auto p = test_params(fake.port());
+  p["io"] = "true";
+  hw = std::make_unique<CobottaSystem>();
+  ASSERT_EQ(hw->on_init(description(p)), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_FALSE(hw->in_slave_mode());
+}
+
+TEST_F(CobottaSystemTest, RefusesADescriptionThatDoesNotSayWhetherThereIsIo)
+{
+  auto p = test_params(fake.port());
+  p.erase("io");
+  hw = std::make_unique<CobottaSystem>();
+  EXPECT_EQ(hw->on_init(description(p)), CallbackReturn::ERROR);
+}
+
 TEST_F(CobottaSystemTest, ALostIoAnswerFaultsTheArm)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

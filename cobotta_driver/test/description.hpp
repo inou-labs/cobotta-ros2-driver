@@ -27,6 +27,7 @@ inline ParamMap test_params(int port)
     {"still_max_gap_s", "0.05"},
     {"resume_timeout_s", "1.0"},
     {"hand", "false"},
+    {"io", "false"},
   };
 }
 

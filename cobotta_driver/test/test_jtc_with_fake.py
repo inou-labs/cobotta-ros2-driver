@@ -52,6 +52,7 @@ def urdf(port):
         'max_step_rad': '0.02', 'call_timeout_ms': '100', 'read_wait_ms': '6',
         'still_window_s': '0.1', 'still_max_gap_s': '0.05', 'resume_timeout_s': '2.0',
         'hand': 'false',
+        'io': 'false',
     }
     hw = ''.join(f'<param name="{k}">{v}</param>' for k, v in params.items())
     joints = ''.join(

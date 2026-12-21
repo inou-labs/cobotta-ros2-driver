@@ -60,6 +60,7 @@ enum class IoResult : int
   kDone = 1,         // read; or written and read back the same
   kBusy = 2,         // another request was running; this one was not started
   kInvalid = 3,      // an unknown kind, a number not whole or out of range, a value not 0 or 1
+  kNotReady = 5,     // a write before the writable outputs were read since activation
   kArmNotHeld = 4,   // a write while the arm is in slave mode (or there is no arm to say so)
   kNotAllowed = 6,   // a write to an output not in io_writable_outputs
   kRefused = 7,      // the controller answered with an error, or an answer of the wrong shape

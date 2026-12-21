@@ -62,7 +62,7 @@ def urdf(port):
     common = {'robot_ip': '127.0.0.1', 'port': str(port), 'robot_type_name': 'CVR038A1-NV6-NN',
               'call_timeout_ms': '100'}
     arm = dict(common, max_step_rad='0.02', read_wait_ms='6', still_window_s='0.1',
-               still_max_gap_s='0.05', resume_timeout_s='2.0', hand='true')
+               still_max_gap_s='0.05', resume_timeout_s='2.0', hand='true', io='true')
     hand = dict(common, command_timeout_ms='200', hand_min_width_mm='0',
                 hand_max_width_mm='29.91', hand_max_speed_mm_s='47',
                 hand_speed_at_full_mm_s='47', hand_max_force_n='10',

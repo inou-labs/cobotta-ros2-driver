@@ -92,6 +92,7 @@ public:
   std::atomic<bool> ignore_io_write{false};  // Variable_PutValue answered, the value unchanged
   std::atomic<bool> swallow_io_write{false};  // Variable_PutValue carried out, its reply lost
   std::atomic<bool> refuse_io_read_after_write{false};  // Variable_GetValue refused after a put
+  std::atomic<bool> refuse_io_reads{false};  // every Variable_GetValue refused
   std::atomic<int> io_variables_asked{0};  // Controller_GetVariable calls (counted on arrival)
   std::atomic<std::int32_t> error_code{static_cast<std::int32_t>(0x84201001u)};  // GetCurErrorInfo
 

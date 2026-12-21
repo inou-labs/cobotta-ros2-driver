@@ -359,7 +359,7 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
           return ok();
         }
         if (func == bcap::kVariableGetValue) {
-          if (refuse_io_read_after_write && io_writes_ > 0) {return fail();}
+          if (refuse_io_reads || (refuse_io_read_after_write && io_writes_ > 0)) {return fail();}
           return ok({bcap::boolean(io_[it->second])});
         }
         if (request.values.size() < 2 || request.values[1].vt != bcap::kBool) {return fail();}

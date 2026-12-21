@@ -88,6 +88,12 @@ std::optional<DriverConfig> parse_config(
     return std::nullopt;
   }
   c.with_hand = *hand == "true";
+  auto io = text(p, "io");
+  if (!io || (*io != "true" && *io != "false")) {
+    *why = "parameter \"io\" must be \"true\" (a CobottaIo drives this COBOTTA's IO) or \"false\"";
+    return std::nullopt;
+  }
+  c.with_io = *io == "true";
   for (auto [key, field] : {
       std::pair<const char *, std::string *>{"provider", &c.provider},
       {"machine", &c.machine}, {"option", &c.option}, {"robot_name", &c.robot_name}})

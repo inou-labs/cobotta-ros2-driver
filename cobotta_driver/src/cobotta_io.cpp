@@ -175,6 +175,7 @@ CallbackReturn CobottaIo::on_configure(const rclcpp_lifecycle::State &)
       return CallbackReturn::FAILURE;
     }
     owns_io_ = true;
+    board_->io_unsettled = true;  // until the outputs are read
   }
   std::string why;
   if (!link_.connect(config_.robot_ip, config_.port, config_.connect_timeout_ms, &why)) {
@@ -240,8 +241,8 @@ CallbackReturn CobottaIo::on_activate(const rclcpp_lifecycle::State &)
     running_ = true;
   }
   // The outputs are read again before the arm may enter (the worker's first state read).
+  // An output that read back different stays so until it is written right.
   outputs_checked_ = false;
-  mismatched_.clear();
   board_->io_unsettled = true;
   last_seq_seen_ = std::max(seq_command_, done_state_);
   if (!std::isfinite(last_seq_seen_)) {last_seq_seen_ = 0.0;}
@@ -416,6 +417,7 @@ CobottaIo::Outcome CobottaIo::run(const Request & request)
   }
   // Said first, then the arm looked at (the arm does the same the other way round): the arm does
   // not enter slave mode while this output is written and read back.
+  if (!outputs_checked_) {return Outcome{IoResult::kNotReady, kNan};}
   board_->io_busy = true;
   struct NotBusy
   {
@@ -575,7 +577,8 @@ void CobottaIo::worker_loop()
   while (running_ && !faulted_) {
     wake_.wait_until(lock, next_state, [&] {return !running_ || pending_.has_value();});
     if (!running_) {break;}
-    if (pending_) {
+    // A due state read comes before the next request (requests one after another do not starve it).
+    if (pending_ && Clock::now() < next_state) {
       const Request request = *pending_;
       pending_.reset();
       request_running_ = true;

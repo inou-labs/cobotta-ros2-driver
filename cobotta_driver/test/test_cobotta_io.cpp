@@ -64,8 +64,16 @@ protected:
 
   bool activate()
   {
-    return hw->on_configure(lifecycle) == CallbackReturn::SUCCESS &&
-           hw->on_activate(lifecycle) == CallbackReturn::SUCCESS;
+    if (hw->on_configure(lifecycle) != CallbackReturn::SUCCESS ||
+      hw->on_activate(lifecycle) != CallbackReturn::SUCCESS)
+    {
+      return false;
+    }
+    // The first state read reads the writable outputs (writes are NOT_READY before); a fake that
+    // refuses them leaves it unsettled.
+    for (int i = 0; i < 1000 && board->io_unsettled; ++i) {std::this_thread::sleep_for(1ms);}
+    fake.io_variables_asked = 0;
+    return true;
   }
 
   void set(const std::string & name, double v)
@@ -335,11 +343,32 @@ TEST_F(CobottaIoTest, AHandFaultStopsWrites)
   EXPECT_EQ(fake.io_writes(), 0u);
 }
 
-TEST_F(CobottaIoTest, ARefusalIsRefused)
+TEST_F(CobottaIoTest, AMismatchOutlivesAReactivation)
 {
-  fake.refuse_io = true;
+  fake.ignore_io_write = true;
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);
   ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kMismatch));
+  ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  ASSERT_EQ(hw->on_activate(lifecycle), CallbackReturn::SUCCESS);
+  std::this_thread::sleep_for(300ms);  // the outputs read again
+  EXPECT_TRUE(board->io_unsettled);
+}
+
+TEST_F(CobottaIoTest, NoWriteBeforeTheOutputsAreRead)
+{
+  fake.refuse_io_reads = true;  // the outputs cannot be read
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kNotReady));
+  EXPECT_EQ(fake.io_writes(), 0u);
+}
+
+TEST_F(CobottaIoTest, ARefusalIsRefused)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.refuse_io = true;  // after the outputs were read
   EXPECT_EQ(request(kRead, 9), code(IoResult::kRefused));
   EXPECT_EQ(request(kWrite, 25, 1.0), code(IoResult::kRefused));
   EXPECT_EQ(get("faulted"), 0.0);

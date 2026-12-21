@@ -53,6 +53,7 @@ std::string io_meaning_of(std::uint8_t code)
     case IoResult::ARM_NOT_HELD: return "the arm is not held (it is in slave mode, or entering it)";
     case IoResult::NOT_ALLOWED: return "this output is not in io_writable_outputs";
     case IoResult::REFUSED: return "the controller refused it, or answered in the wrong shape";
+    case IoResult::NOT_READY: return "the outputs are not read since activation yet";
     case IoResult::MISMATCH: return "written, but read back different";
     case IoResult::UNCONFIRMED: return "written, but not read back: the driver stopped; a person looks at the output";
     case IoResult::NO_ANSWER: return "an answer was lost: the driver stopped; a person power-cycles the controller and starts it again";

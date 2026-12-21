@@ -37,6 +37,7 @@ struct DriverConfig
   // the arm does not enter slave mode until the hand has configured and been read still, in
   // whatever order the components come up.
   bool with_hand = false;
+  bool with_io = false;
   std::string provider = "CaoProv.DENSO.VRC";
   std::string machine = "localhost";
   std::string option;

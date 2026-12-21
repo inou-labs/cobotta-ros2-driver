@@ -259,7 +259,8 @@ NaN の読みは、監督ノードが静止と数えない（今の監督ノー�
 - 書き込みは、腕が held（掲示板。期限付き）のときだけ。先に掲示板に `io_busy` を書いてから腕を見る（手と同じ交差）。
   腕は `io_busy` の間と、IO が答えを失った後は、スレーブモードに入らない。書いた後に読み返し、違えば `MISMATCH`。
 - 出力が「分からない」間（掲示板の `io_unsettled`）も腕は入らない：activate の後に許可リストの出力をすべて一度読むまでと、
-  `MISMATCH` の出力を書き直して合うまで。読み返せなかった書き込みは `UNCONFIRMED` で故障。
+  `MISMATCH` の出力を書き直して合うまで（deactivate・activate をまたいで残る）。読み終えるまでの書き込みは `NOT_READY`。
+  腕の必須のパラメータ `io`（`"true"` なら IO の部品が来るまで入らない）。読み返せなかった書き込みは `UNCONFIRMED` で故障。
 - 手と IO は、送る直前に相手の故障も見る（腕の read() を待たない）。
 - 状態は `state_period_ms`（既定 200 ms）ごとに読む：`SysState` の bit 2（モータ）、`GetCurErrorCount`、エラーがあれば
   `GetCurErrorInfo(0)` の番号。GPIO に `motor_on`・`error_count`・`error_code`・`reading_seq` で出す。新しいエラーの文

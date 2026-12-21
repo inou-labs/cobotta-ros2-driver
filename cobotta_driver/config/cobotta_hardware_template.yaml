@@ -11,6 +11,8 @@ robot_type_name: CVR038A1-NV6-NN # what GetRobotTypeName must answer (the model 
 hand: "true"                     # required: a CobottaHand drives this COBOTTA's hand ("false": none).
                                  # With a hand, the arm does not enter slave mode until the hand has
                                  # configured and been read still.
+io: "true"                       # required: a CobottaIo drives this COBOTTA's IO ("false": none).
+                                 # With it, the arm does not enter slave mode until its outputs are read.
 provider: CaoProv.DENSO.VRC
 machine: localhost
 option: ""
