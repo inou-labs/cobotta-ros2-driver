@@ -1142,3 +1142,62 @@ TEST_F(CobottaHandTest, AHandSeenMovingWhileADeactivationCancelsAMoveIsNotLeftRe
   EXPECT_EQ(fake.count("HandMoveA"), 0u);
   EXPECT_GE(fake.count("HandStop"), 1u);  // seen moving: told to stop on the way out
 }
+
+TEST_F(CobottaHandTest, AWidthChangedWithoutBusyWhileADeactivationCancelsAMoveIsStopped)
+{
+  // HandBusyState says still, but the width read in the sending step is not the one known before:
+  // the hand moved. The deactivation taken meanwhile stops it on the way out.
+  fake.set_hand_width_mm(5.0);
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  std::thread deactivating;
+  std::atomic<bool> deactivated{false};
+  fake.on_hand_cur_pos([&](int n) {
+      if (n == 2) {
+        fake.set_hand_width_mm(15.0);
+        deactivating = std::thread([&] {(void)hw->on_deactivate(lifecycle); deactivated = true;});
+        std::this_thread::sleep_for(30ms);
+      }
+    });
+  set("request_kind", kMove);
+  set("request_width_mm", 20.0);
+  set("request_speed_mm_s", 20.0);
+  set("request_seq", 1.0);
+  rclcpp::Time time(0, 0, RCL_STEADY_TIME);
+  rclcpp::Duration period(0, 8000000);
+  hw->write(time, period);
+  const auto until = std::chrono::steady_clock::now() + 5s;
+  while (!deactivated && std::chrono::steady_clock::now() < until) {std::this_thread::sleep_for(5ms);}
+  if (deactivating.joinable()) {deactivating.join();}
+  fake.on_hand_cur_pos(nullptr);
+  ASSERT_TRUE(deactivated);
+  EXPECT_EQ(fake.count("HandMoveA"), 0u);
+  EXPECT_GE(fake.count("HandStop"), 1u);
+}
+
+TEST_F(CobottaHandTest, AClosingStopRefusedThenTakenOnDeactivationKeepsItBlockedNotFaulted)
+{
+  fake.set_hand_width_mm(5.0);
+  fake.hand_full_speed_mm_s = 5.0;
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  ASSERT_TRUE(ready());
+  fake.refuse_hand_stops = 1000000;
+  seq += 1.0;
+  set("request_kind", kMove);
+  set("request_width_mm", 25.0);
+  set("request_speed_mm_s", 5.0);
+  set("request_seq", seq);
+  ASSERT_TRUE(cycle_until([&] {return fake.hand_moving();}));
+  fake.move_hand_externally(2.0, 5.0);
+  ASSERT_TRUE(cycle_until([&] {return get("status") == 2.0;}));  // found, its stops refused
+  // From now HandStop is taken: the deactivation's (the worker may send one more before it ends,
+  // also taken; either way one was taken and nothing faults).
+  fake.refuse_hand_stops = 0;
+  ASSERT_EQ(hw->on_deactivate(lifecycle), CallbackReturn::SUCCESS);
+  EXPECT_EQ(get("faulted"), 0.0);
+  EXPECT_FALSE(board->hand_faulted());
+  ASSERT_EQ(hw->on_activate(lifecycle), CallbackReturn::SUCCESS);
+  EXPECT_EQ(get("status"), 2.0);  // still blocked
+}
