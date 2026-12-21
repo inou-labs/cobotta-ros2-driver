@@ -723,7 +723,9 @@ bool CobottaSystem::hand_lets_enter()
   if (!board_) {return !config_.with_hand && !config_.with_io;}
   auto hand_ok = [&] {
       if (config_.with_hand && !board_->hand_registered) {return false;}  // not configured yet
-      if (config_.with_io && !board_->io_registered) {return false;}
+      if (config_.with_io && (!board_->io_registered || steady_ns() >= board_->io_fresh_until_ns)) {
+        return false;  // not there, or its reads stopped coming
+      }
       // A registered hand is believed only while its reads keep coming.
       if (board_->hand_registered && steady_ns() >= board_->hand_fresh_until_ns) {return false;}
       // Nor while an output is written and read back, nor after the IO lost an answer.

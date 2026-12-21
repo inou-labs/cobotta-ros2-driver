@@ -259,6 +259,8 @@ void CobottaIo::end_worker()
     std::lock_guard<std::mutex> sending(send_mutex_);  // not in the middle of writing an output
     std::lock_guard<std::mutex> lock(mutex_);
     running_ = false;
+    // Unknown from the moment it stops (settle() looks at running_ under the same lock).
+    if (board_ && owns_io_) {board_->io_unsettled = true;}
   }
   wake_.notify_all();
   if (worker_.joinable()) {worker_.join();}
@@ -506,8 +508,9 @@ CobottaIo::Outcome CobottaIo::run(const Request & request)
 
 void CobottaIo::settle()
 {
+  std::lock_guard<std::mutex> running(mutex_);
   std::lock_guard<std::mutex> lock(board_->io_mutex);
-  board_->io_unsettled = !outputs_checked_ || !board_->io_mismatched.empty();
+  board_->io_unsettled = !running_ || !outputs_checked_ || !board_->io_mismatched.empty();
 }
 
 void CobottaIo::read_state()
