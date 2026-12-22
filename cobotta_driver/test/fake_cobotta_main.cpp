@@ -35,6 +35,8 @@ int main(int argc, char ** argv)
   auto & fake = *owned;
   const bool power = argc > 2 && std::string(argv[2]) == "power";
   const std::string moves_while = argc > 3 ? argv[3] : "";
+  // TakeArm is refused while this file exists (a power request refused part-way).
+  const std::string refuse_take_arm_while = argc > 4 ? argv[4] : "";
   std::printf("fake COBOTTA (b-CAP) on 127.0.0.1:%d\n", fake.port());
   std::fflush(stdout);
   bool slave = false;
@@ -42,6 +44,10 @@ int main(int argc, char ** argv)
     if (!moves_while.empty()) {
       std::error_code ignored;
       fake.move_on_motion_preparation_deg = std::filesystem::exists(moves_while, ignored) ? 2.0 : 0.0;
+    }
+    if (!refuse_take_arm_while.empty()) {
+      std::error_code ignored;
+      fake.refuse_take_arm = std::filesystem::exists(refuse_take_arm_while, ignored);
     }
     if (fake.slave() != slave) {
       slave = fake.slave();

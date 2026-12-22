@@ -222,6 +222,11 @@ CallbackReturn CobottaIoController::on_cleanup(const rclcpp_lifecycle::State &)
       RCLCPP_ERROR(get_node()->get_logger(), "Could not answer a service call: %s", e.what());
     }
   }
+  // A configure with power_answer_timeout_s 0 makes none: the old ones do not stay (Codex, PR #7
+  // round 3).
+  enable_.reset();
+  disable_.reset();
+  clear_error_.reset();
   return CallbackReturn::SUCCESS;
 }
 

@@ -464,6 +464,17 @@ CobottaIo::Outcome CobottaIo::run_power(const Request & request)
         sent = robot("ManualResetPreparation", bcap::bstr("")) &&
           robot("MotionPreparation", bcap::bstr(""));
       }
+      // THE HAND LOOKED AT AGAIN before the arm is taken (Codex, PR #7 round 3): MotionPreparation
+      // may take seconds, and the hand's reads may stop or fault meanwhile. Nothing more is sent.
+      const bool hand_ok = !board_->hand_registered ||
+        (!board_->hand_unsettled && !board_->hand_faulted() &&
+        steady_ns() < board_->hand_fresh_until_ns);
+      if (sent && !hand_ok) {
+        sent = false;
+        failure = IoResult::kRefused;
+        RCLCPP_WARN(logger_, "power request %.0f: the hand is not settled, read or healthy after "
+          "MotionPreparation; TakeArm and Motor are not sent", request.seq);
+      }
       if (sent && robot("TakeArm", bcap::i4_array({0, 1}))) {
         sent = robot("Motor", bcap::i4_array({on ? 1 : 0, 0}));
         const IoResult motor_failure = failure;
