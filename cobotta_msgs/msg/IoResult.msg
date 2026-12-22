@@ -11,6 +11,8 @@ uint8 MISMATCH = 8            # 書いたが、読み返した値が違った
 uint8 UNCONFIRMED = 9         # 書いたが、読み返せなかった。ドライバは止まった（出力の今は分からない。人が見る）
 uint8 NO_ANSWER = 11          # 返事が無くなった。ドライバは止まった（人が電源を入れ直す）
 uint8 CANCELLED = 14          # deactivate されて、始めていない
+uint8 ARM_TAKEN = 15          # 電源の依頼のとき、腕のハードウェアが腕の権限を持っている（active）。何も送っていない
+uint8 NOT_CONFIRMED = 16      # 電源の依頼を送って答えを得たが、後で読んだ状態がそうなっていない
 uint8 NOT_ANSWERED_BY_HARDWARE = 100  # ハードウェアが時間内に答えなかった（このコントローラが動いていない場合も）。走ったかは分からない
 
 uint8 code

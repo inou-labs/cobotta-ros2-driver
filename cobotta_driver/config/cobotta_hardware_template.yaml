@@ -65,3 +65,11 @@ io:
   call_timeout_ms: 100             # variables took up to 16.5 ms on the cell's COBOTTA (2026-11-02)
   io_writable_outputs: ""          # the outputs that may be written ("24,25"); "" for none
   state_period_ms: 200             # how often SysState and the errors are read
+  # The power requests from the page through the supervisor (2026-12-22): enable
+  # (ManualResetPreparation, MotionPreparation, TakeArm, Motor on, GiveArm), disable (Motor off),
+  # clear error (ManualResetPreparation, ClearError). How long each call may take, at most 5000;
+  # 0 (the template's) refuses them all. Write it only where the keystore lets the supervisor alone
+  # call ~/power/* (inou-robot-studio-ros2 security/, Enforce). MotionPreparation's time and whether it moves the arm are NOT MEASURED yet: a person at
+  # the machine the first time, and this value from that measurement. Five calls at most must fit
+  # inside the controller's power_answer_timeout_s (30 s, cobotta_controllers.yaml).
+  power_timeout_ms: 0

@@ -186,8 +186,14 @@ void FakeCobotta::session(int fd)
   struct Leave
   {
     FakeCobotta * self; bool * entered;
-    ~Leave() {if (*entered) {self->slave_ = false;}}
-  } leave{this, &entered_slave};
+    int fd;
+    ~Leave()
+    {
+      if (*entered) {self->slave_ = false;}
+      std::lock_guard<std::mutex> lock(self->mutex_);
+      if (self->arm_holder_ == fd) {self->arm_holder_ = -1;}  // a closed connection lets go
+    }
+  } leave{this, &entered_slave, fd};
   std::string pending;
   while (running_) {
     pollfd p{fd, POLLIN, 0};
@@ -210,7 +216,7 @@ void FakeCobotta::session(int fd)
       pending.erase(0, *length);
       bool close = false;
       drop_reply = false;
-      const std::string reply = answer(frame, &close, &entered_slave);
+      const std::string reply = answer(frame, &close, &entered_slave, fd);
       if (close) {return;}
       if (swallow_replies || drop_reply) {continue;}
       if (reply_delay_ms > 0) {
@@ -240,7 +246,14 @@ std::size_t FakeCobotta::io_writes() const
   return io_writes_;
 }
 
-std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * entered_slave)
+bool FakeCobotta::arm_held_by_someone() const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return arm_holder_ >= 0;
+}
+
+std::string FakeCobotta::answer(
+  const std::string & frame, bool * close, bool * entered_slave, int session)
 {
   bcap::Reply request;
   try {
@@ -360,6 +373,15 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
           return ok({bcap::variant_array({bcap::i4(error_code), bcap::bstr("fake error")})});
         }
         if (c == "GetErrorDescription") {return ok({bcap::bstr("a fake error's text")});}
+        if (c == "ManualResetPreparation") {return ok();}
+        if (c == "ClearError") {
+          if (power_reply_delay_ms > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(power_reply_delay_ms.load()));
+          }
+          if (refuse_clear_error) {return fail();}
+          if (!ignore_clear_error) {errors = 0;}
+          return ok();
+        }
         if (c == "GetCurErrorCount") {
           bcap::Value n = bcap::i4(errors);
           if (bool_error_count) {n.vt = bcap::kBool; n.numbers = {0.0};}
@@ -405,11 +427,48 @@ std::string FakeCobotta::answer(const std::string & frame, bool * close, bool * 
           commands_.push_back(c);
         }
         if (c == "GetRobotTypeName") {return ok({bcap::bstr(robot_type_name)});}
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          drop_reply = !swallow_command_.empty() && c == swallow_command_;
+        }
         if (c == "TakeArm") {
           if (swallow_take_arm) {return "";}
-          return refuse_take_arm ? fail() : ok();
+          if (refuse_take_arm) {return fail();}
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (arm_holder_ >= 0 && arm_holder_ != session) {return fail();}  // another holds it
+          arm_holder_ = session;
+          return ok();
         }
-        if (c == "GiveArm") {return fail_give_arm ? fail() : ok();}
+        if (c == "GiveArm") {
+          if (fail_give_arm) {return fail();}
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (arm_holder_ == session) {arm_holder_ = -1;}
+          return ok();
+        }
+        if (c == "ManualResetPreparation") {return ok();}
+        if (c == "MotionPreparation" || c == "Motor") {
+          if (power_reply_delay_ms > 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(power_reply_delay_ms.load()));
+          }
+        }
+        if (c == "MotionPreparation") {
+          if (refuse_motion_preparation) {return fail();}
+          std::lock_guard<std::mutex> lock(mutex_);
+          joints_deg_[0] += move_on_motion_preparation_deg;
+          return ok();
+        }
+        if (c == "Motor") {
+          auto a = request.values.size() >= 3 ? bcap::numbers_of(request.values[2]) : std::nullopt;
+          if (!a || a->size() != 2 || refuse_motor) {return fail();}
+          {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (arm_holder_ != session) {return fail();}  // Motor needs TakeArm
+          }
+          const bool on = (*a)[0] == 1.0;
+          if (on && errors > 0) {return fail();}
+          if (!ignore_motor) {motors_on = on;}
+          return ok();
+        }
         if (c == "slvRecvFormat" && fail_recv_format) {return fail();}
         if (c == "slvSendFormat" || c == "slvRecvFormat") {return ok();}
         if (c == "CurJnt") {

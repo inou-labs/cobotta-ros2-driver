@@ -63,6 +63,17 @@ public:
   std::atomic<bool> fail_give_arm{false};
   // The arm moves by this (joint 1, deg) when SysState is read: it moved while being checked.
   std::atomic<double> move_on_sys_state_deg{0.0};
+  // Power (2026-12-22). TakeArm is held by one connection at a time (another's is refused, as the
+  // controller's arm semaphore); Motor needs it; ClearError sets errors to 0.
+  std::atomic<bool> refuse_motor{false};
+  std::atomic<bool> ignore_motor{false};        // Motor answered, the motors unchanged
+  std::atomic<bool> refuse_clear_error{false};
+  std::atomic<bool> ignore_clear_error{false};  // ClearError answered, the errors stay
+  std::atomic<bool> refuse_motion_preparation{false};
+  std::atomic<int> power_reply_delay_ms{0};     // Motor, MotionPreparation, ClearError answered this late
+  // The arm moves by this (joint 1, deg) on MotionPreparation (it may, on the real one).
+  std::atomic<double> move_on_motion_preparation_deg{0.0};
+  bool arm_held_by_someone() const;
   std::string robot_type_name = "CVR038A1-NV6-NN";
 
   // The hand.
@@ -110,7 +121,7 @@ public:
 private:
   void serve();
   void session(int fd);
-  std::string answer(const std::string & frame, bool * close, bool * entered_slave);
+  std::string answer(const std::string & frame, bool * close, bool * entered_slave, int session);
   // The hand at time `t` (mutex_ held).
   void advance_hand(std::int64_t t);
 
@@ -125,6 +136,7 @@ private:
   std::array<double, 8> joints_deg_{0, 0, 90, 0, 90, 0, 0, 0};
   std::vector<std::string> commands_;
   std::atomic<bool> slave_{false};
+  int arm_holder_ = -1;  // the session holding TakeArm (mutex_), -1 none
   std::int64_t next_tick_ns_ = 0;
   std::vector<std::thread> sessions_;
   std::map<std::string, bcap::Value> last_args_;

@@ -3,9 +3,10 @@
   ros2 launch cobotta_bringup cobotta.launch.py hardware_file:=<settings.yaml>
 
 The hardware file is cobotta_driver/config/cobotta_hardware_template.yaml filled in for this
-room's COBOTTA. This drives the real arm: nothing here switches the motors on or clears an
-error (a person at the pendant does), and nothing moves until a trajectory comes through
-arm_controller after the supervisor's ~/arm/resume.
+room's COBOTTA. This drives the real arm: the motors are switched and errors cleared only when the
+supervisor asks through ~/power/* (and only where the hardware file writes io.power_timeout_ms;
+the template's 0 refuses them), and nothing moves until a trajectory comes through arm_controller
+after the supervisor's ~/arm/resume.
 """
 
 import yaml

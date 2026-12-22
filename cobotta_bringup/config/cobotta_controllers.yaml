@@ -48,3 +48,7 @@ cobotta_io_controller:
   ros__parameters:
     answer_timeout_s: 5.0
     state_rate_hz: 20.0
+    # ~/power/enable・disable・clear_error（2026-12-22）を出す。ハードウェアが送るのは、その設定の
+    # io.power_timeout_ms が 0 でないときだけ。答えを待つのは、送る5つの呼び出しが power_timeout_ms ずつ
+    # かかっても間に合う長さ（5 s × 5 < 30 s。監督ノードは 35 s、Web アプリは 50 s 待つ）。
+    power_answer_timeout_s: 30.0

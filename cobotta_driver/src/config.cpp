@@ -282,7 +282,8 @@ std::optional<IoConfig> parse_io_config(
   if (!whole(p, "port", &port, 1, 65535, why) ||
     !whole(p, "connect_timeout_ms", &c.connect_timeout_ms, 1, 60000, why) ||
     !whole(p, "call_timeout_ms", &c.call_timeout_ms, 1, 10000, why) ||
-    !whole(p, "state_period_ms", &c.state_period_ms, 20, 60000, why))
+    !whole(p, "state_period_ms", &c.state_period_ms, 20, 60000, why) ||
+    !whole(p, "power_timeout_ms", &c.power_timeout_ms, 0, 5000, why))
   {
     return std::nullopt;
   }

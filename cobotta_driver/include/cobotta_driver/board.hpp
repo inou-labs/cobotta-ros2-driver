@@ -9,6 +9,9 @@
 // - The IO component (CobottaIo) writes an output only while the arm says it is held, and the arm
 //   does not enter slave mode while an output is being written and read back; a lost IO answer
 //   faults the arm too.
+// - The IO component's power requests (Motor, MotionPreparation, ClearError; 2026-12-22) run only
+//   while the arm does not hold the controller's arm (arm_taken false), and the arm does not take
+//   it while one runs (power_busy). The same crossing: each says first, then looks.
 //
 // The two checks are crossed: each side first says what it is about to do, then looks at the
 // other (seq_cst atomics), so the hand cannot start while the arm starts entering.
@@ -33,6 +36,11 @@ public:
   // Until when (steady clock, ns) arm_held counts: the arm's loop renews it every cycle, so a
   // stalled loop stops vouching for the arm.
   std::atomic<std::int64_t> arm_held_until_ns{0};
+  // The arm (CobottaSystem) holds, or is about to take, the controller's arm (TakeArm). Set before
+  // TakeArm is sent, cleared only after GiveArm is answered.
+  std::atomic<bool> arm_taken{false};
+  // A power request (CobottaIo) is running.
+  std::atomic<bool> power_busy{false};
   std::atomic<bool> hand_unsettled{false};
   // A hand component has configured for this COBOTTA (it never unregisters).
   std::atomic<bool> hand_registered{false};

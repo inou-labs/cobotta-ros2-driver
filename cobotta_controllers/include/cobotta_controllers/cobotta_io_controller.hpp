@@ -3,6 +3,8 @@
 //
 //   ~/io/read    cobotta_msgs/srv/IoRead     ~/io/write  cobotta_msgs/srv/IoWrite
 //   ~/state      cobotta_msgs/msg/CobottaState  (state_rate_hz)
+//   ~/power/enable, ~/power/disable, ~/power/clear_error   cobotta_msgs/srv/Power (2026-12-22;
+//                offered only when power_answer_timeout_s is written)
 //
 // One request at a time. A service call does not hold an executor thread while it waits: it is
 // answered later from this controller's own thread (deferred responses). The controller's name
@@ -14,6 +16,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -23,6 +26,7 @@
 #include "cobotta_msgs/msg/io_result.hpp"
 #include "cobotta_msgs/srv/io_read.hpp"
 #include "cobotta_msgs/srv/io_write.hpp"
+#include "cobotta_msgs/srv/power.hpp"
 #include "controller_interface/controller_interface.hpp"
 #include "realtime_tools/realtime_publisher.hpp"
 
@@ -55,7 +59,7 @@ private:
   {
     Slot() {}
     bool taken = false;
-    bool write = false;
+    int kind = 1;  // the hardware's request_kind: 1 read, 2 write, 3 enable, 4 disable, 5 clear
     std::shared_ptr<rmw_request_id_t> header;
     double seq = 0.0;
     double number = 0.0;
@@ -63,12 +67,12 @@ private:
     bool written = false;
     bool answered = false;
     std::uint8_t code = 0;
-    double value_read = 0.0;
+    double value_read = std::numeric_limits<double>::quiet_NaN();  // unknown until answered (Codex, PR #7 round 1)
     std::chrono::steady_clock::time_point deadline{};
   };
 
-  void take(bool write, std::shared_ptr<rmw_request_id_t> header, double number, double value);
-  void send(bool write, const std::shared_ptr<rmw_request_id_t> & header, std::uint8_t code,
+  void take(int kind, std::shared_ptr<rmw_request_id_t> header, double number, double value);
+  void send(int kind, const std::shared_ptr<rmw_request_id_t> & header, std::uint8_t code,
     double value_read);
   void respond_loop();
   void end_responder();
@@ -76,11 +80,13 @@ private:
 
   std::string io_;
   std::chrono::milliseconds answer_timeout_{0};
+  std::chrono::milliseconds power_answer_timeout_{0};  // 0: no power services
   double publish_period_s_ = 0.1;
 
   rclcpp::CallbackGroup::SharedPtr services_group_;
   rclcpp::Service<cobotta_msgs::srv::IoRead>::SharedPtr read_;
   rclcpp::Service<cobotta_msgs::srv::IoWrite>::SharedPtr write_;
+  rclcpp::Service<cobotta_msgs::srv::Power>::SharedPtr enable_, disable_, clear_error_;
   rclcpp::Publisher<cobotta_msgs::msg::CobottaState>::SharedPtr state_publisher_;
   std::unique_ptr<realtime_tools::RealtimePublisher<cobotta_msgs::msg::CobottaState>> state_rt_;
   rclcpp::Time last_published_;

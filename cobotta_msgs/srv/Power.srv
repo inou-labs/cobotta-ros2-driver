@@ -1,0 +1,9 @@
+# 腕の電源（有効化・無効化）か、コントローラのエラーの解除を一つ（2026-12-22）。どれかはサービスの名前で決まる：
+#   ~/power/enable       ManualResetPreparation・MotionPreparation の後、TakeArm・Motor [1, 0]・GiveArm
+#   ~/power/disable      TakeArm・Motor [0, 0]・GiveArm
+#   ~/power/clear_error  ManualResetPreparation・ClearError
+# 腕のハードウェアが腕の権限を持っている（active）間は断る（ARM_TAKEN）。DONE は、送った後の SysState と
+# GetCurErrorCount の読みがそうなっていたときだけ（答えだけでは言わない）。
+---
+cobotta_msgs/IoResult result
+float64 value_read    # 後で読んだ値：enable・disable は motor_on（1 か 0）、clear_error は error_count。分からなければ NaN

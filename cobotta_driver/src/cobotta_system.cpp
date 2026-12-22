@@ -328,8 +328,25 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
         }
         arm_taken_ = false;
       }
+      // Not holding the controller's arm: the IO's power requests may run again.
+      if (board_) {board_->arm_taken = false;}
       return CallbackReturn::FAILURE;
     };
+  // Said first, then the IO looked at (CobottaIo does the same the other way round): no power
+  // request (Motor, MotionPreparation, ClearError) runs while this arm takes and holds the arm.
+  // Before the motors and errors are read (Codex, PR #7 round 1): a power request that ended
+  // between that read and TakeArm would otherwise go unseen.
+  if (board_) {
+    board_->arm_taken = true;
+    if (board_->power_busy) {
+      return refuse("a power request (motors, error clearing) is running on the IO's connection");
+    }
+    // An IO or a hand that lost an answer (a power request's among them) is not started over.
+    if (board_->io_faulted() || board_->hand_faulted()) {
+      return refuse("the IO or the hand of this COBOTTA has faulted: " +
+               (board_->io_faulted() ? board_->io_fault() : board_->hand_fault()));
+    }
+  }
   // Read, never switched or cleared (design §2, §4).
   if (!controller_execute(kMotorStateCommand, &r, &why)) {return refuse(why);}
   if (!motors_on(r, &why)) {return refuse(why);}
@@ -439,6 +456,9 @@ CallbackReturn CobottaSystem::on_deactivate(const rclcpp_lifecycle::State &)
     }
   }
   arm_taken_ = false;
+  // Given back (or never taken): power requests may run. Faulted: whether it was given back is not
+  // known, and the board keeps saying it is taken.
+  if (board_ && !faulted_) {board_->arm_taken = false;}
   if (!faulted_) {become(Mode::kHeld);}
   position_states_rad_.fill(kNan);
   return faulted_ ? CallbackReturn::ERROR : CallbackReturn::SUCCESS;

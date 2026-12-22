@@ -4,12 +4,15 @@
 // An IO request is a handshake on the GPIO "io":
 //
 //   command  request_seq     a new whole number (greater than the last) starts a request
-//            request_kind    1 read an IO, 2 write an output
+//            request_kind    1 read an IO, 2 write an output, 3 enable (motors on), 4 disable
+//                            (motors off), 5 clear the controller's errors (2026-12-22)
 //            request_number  the IO's number (the manual's numbering)
 //            request_value   write: 0 or 1
 //   state    request_done    the request_seq of the last request that finished
 //            request_result  its IoResult (cobotta_msgs/msg/IoResult)
-//            request_value   the value read (a write: read back after writing); NaN when not known
+//            request_value   the value read (a write: read back after writing; enable and
+//                            disable: motor_on read after; clear: error_count read after); NaN
+//                            when not known
 //            motor_on        1 when SysState says the motors are on, 0 off, NaN not read yet
 //            error_count     GetCurErrorCount (NaN not read yet)
 //            error_code      the first current error's number (GetCurErrorInfo), 0 when none, NaN
@@ -24,6 +27,21 @@
 // limited. The state is read only (SysState, GetCurErrorCount, GetCurErrorInfo, and
 // GetErrorDescription for the log). Mode and emergency stop are not read: how to read them on
 // this controller is not confirmed yet.
+//
+// Power (2026-12-22, user decision: the motors and the errors from the page, through the
+// supervisor), as quantumbeam/cobotta-by-python does it. Sent only when asked, never on connect,
+// activate, stop, recovery or exit, and only while the arm component does not hold the controller's
+// arm (Board::arm_taken; the supervisor deactivates the arm hardware first):
+//
+//   enable       ManualResetPreparation, MotionPreparation (Robot_Execute), then TakeArm,
+//                Motor [1, 0], GiveArm
+//   disable      TakeArm, Motor [0, 0], GiveArm
+//   clear error  ManualResetPreparation, ClearError (Controller_Execute)
+//
+// MotionPreparation may move the arm a little on the real COBOTTA (not confirmed): a person at
+// the machine. Each call has power_timeout_ms; 0 (or not set) refuses them all (NOT_ALLOWED).
+// Success is said from SysState and GetCurErrorCount read after, never from the answers alone.
+// ManualReset, ResetStoState and ExtSpeed are still never sent.
 //
 // All b-CAP calls are made on this component's own thread. A lost answer faults this component
 // and the arm (design §5); nothing is sent again.
@@ -68,6 +86,8 @@ enum class IoResult : int
   kUnconfirmed = 9,  // written, but not read back: the driver faulted (the output is not known)
   kNoAnswer = 11,    // an answer was lost: the driver faulted
   kCancelled = 14,   // deactivated before it started
+  kArmTaken = 15,    // a power request while the arm component holds the controller's arm
+  kNotConfirmed = 16,  // a power request sent and answered, but the state read after does not show it
 };
 
 class CobottaIo : public hardware_interface::SystemInterface
@@ -112,7 +132,8 @@ private:
   void read_state();
   // One call; false and `failure` (kRefused, or kNoAnswer after faulting) when it did not succeed.
   bool call(std::int32_t func, const std::vector<bcap::Value> & args, bcap::Reply * reply,
-    IoResult * failure);
+    IoResult * failure, int timeout_ms = 0);
+  Outcome run_power(const Request & request);
   std::optional<bool> get_io(int number, IoResult * failure);
   void lose(const std::string & why);
 
@@ -120,6 +141,8 @@ private:
   rclcpp::Logger logger_ = rclcpp::get_logger("CobottaIo");
   BcapLink link_;
   std::uint32_t controller_handle_ = 0;
+  std::uint32_t robot_handle_ = 0;  // kept for the power requests (released at cleanup)
+  bool robot_handle_held_ = false;
   std::shared_ptr<Board> board_;
 
   // Interfaces (read/write threads only).

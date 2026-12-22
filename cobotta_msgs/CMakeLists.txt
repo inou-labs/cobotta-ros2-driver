@@ -17,6 +17,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   srv/ArmResume.srv
   srv/IoRead.srv
   srv/IoWrite.srv
+  srv/Power.srv
   DEPENDENCIES builtin_interfaces
 )
 

@@ -11,8 +11,9 @@ DENSO COBOTTA の ros2_control のハードウェアインタフェース（`cob
   関節角を状態にする（1つの測定は1回だけ。周期の中に答えが無ければ NaN）。slave mode の外では `CurJnt` を周期ごとに読む。
 - 起動（`on_activate`）は、モータが入っていて（`SysState` の bit 2 を**読む**）、エラーが無い（`GetCurErrorCount` を**読む**）
   ときだけ。`TakeArm` → `CurJnt` → `slvChangeMode`（0x202）。
-- **送らないもの**：`Motor`、`ClearError`、`ManualReset`、`ResetStoState`、`MotionPreparation`、`ExtSpeed`。テストは偽物が
-  これらを一度も受けないことを毎回見る。
+- **送らないもの**：`ManualReset`、`ResetStoState`、`ExtSpeed`、`@SERVO_ON` への書き込み。テストは偽物がこれらを一度も
+  受けないことを毎回見る。`Motor`・`MotionPreparation`・`ManualResetPreparation`・`ClearError` は、腕からは送らず、IO の
+  コンポーネントが電源の依頼（2026-12-22。設計書 §2「頼まれたときだけ送るもの」）として頼まれたときだけ送る。
 - 止める（設計書 §4）：GPIO `arm/hold_request` が変わるか、指令が読みと同じ値のまま2周期続き、それが始まった時に腕が動いて
   いたら、slave mode を抜ける。止めた時の指令を覚え、それでは入り直さない。入り直すのは、`arm/resume_request` が変わり
   （`arm/resume_start_1..6` がその軌道の始点）、指令が保持の値から変わり、その始点と今の読みから `max_step_rad` の内、

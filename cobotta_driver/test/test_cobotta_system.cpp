@@ -836,3 +836,56 @@ TEST_F(CobottaSystemTest, DeactivatingLeavesSlaveModeAndGivesTheArmBack)
   EXPECT_EQ(fake.count("GiveArm"), 1u);
   EXPECT_EQ(hw->on_cleanup(state), CallbackReturn::SUCCESS);
 }
+
+// 2026-12-22: the IO's power requests and this arm do not overlap (Board::arm_taken, power_busy).
+TEST_F(CobottaSystemTest, SaysItTakesTheArmAndDoesNotTakeItWhileAPowerRequestRuns)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  board->power_busy = true;
+  EXPECT_FALSE(activate());
+  EXPECT_EQ(fake.count("TakeArm"), 0u);
+  EXPECT_FALSE(board->arm_taken);  // refused: not holding it
+  hw->on_cleanup(state);
+  board->power_busy = false;
+  ASSERT_TRUE(activate());
+  EXPECT_TRUE(board->arm_taken);
+  EXPECT_EQ(hw->on_deactivate(state), CallbackReturn::SUCCESS);
+  EXPECT_FALSE(board->arm_taken);  // given back
+}
+
+TEST_F(CobottaSystemTest, SaysItTakesTheArmBeforeItReadsTheMotorsAndErrors)
+{
+  // A power request that ends between the arm's reads and TakeArm would go unseen otherwise
+  // (Codex, PR #7 round 1): refused before anything is read.
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  fake.forget_commands();
+  board->power_busy = true;
+  EXPECT_FALSE(activate());
+  EXPECT_EQ(fake.count("SysState"), 0u);
+  EXPECT_EQ(fake.count("GetCurErrorCount"), 0u);
+  board->power_busy = false;
+}
+
+TEST_F(CobottaSystemTest, DoesNotStartOverAnIoThatFaulted)
+{
+  // A power request's lost answer faults the IO: the arm is not activated over it (Codex, PR #7
+  // round 1), whatever the motors read.
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  board->fault_io("a test: the IO lost an answer");
+  EXPECT_FALSE(activate());
+  EXPECT_EQ(fake.count("TakeArm"), 0u);
+  EXPECT_FALSE(board->arm_taken);
+}
+
+TEST_F(CobottaSystemTest, StillSaysTheArmIsTakenWhenGiveArmIsNotConfirmed)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  ASSERT_TRUE(activate());
+  fake.fail_give_arm = true;
+  EXPECT_EQ(hw->on_deactivate(state), CallbackReturn::ERROR);
+  EXPECT_TRUE(board->arm_taken);  // whether it was given back is not known
+}
