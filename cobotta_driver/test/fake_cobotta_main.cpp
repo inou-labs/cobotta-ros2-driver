@@ -2,7 +2,7 @@
 // entered or left. `fake_cobotta_server [port] [power]` (0 or none: any free port; `power`: Motor,
 // MotionPreparation, ManualResetPreparation and ClearError are taken, for the power requests;
 // without it they are forbidden). `fake_cobotta_server port power <file>`: while <file> exists,
-// MotionPreparation moves joint 1 by 0.5° (an arm that moves while it is prepared). It
+// MotionPreparation moves joint 1 by 2° (an arm that moves while it is prepared). It
 // exits with 2 when it cannot listen. For bringing a whole launch up against it, in a
 // container without a network. Never installed.
 #include <csignal>
@@ -41,7 +41,7 @@ int main(int argc, char ** argv)
   while (!stop) {
     if (!moves_while.empty()) {
       std::error_code ignored;
-      fake.move_on_motion_preparation_deg = std::filesystem::exists(moves_while, ignored) ? 0.5 : 0.0;
+      fake.move_on_motion_preparation_deg = std::filesystem::exists(moves_while, ignored) ? 2.0 : 0.0;
     }
     if (fake.slave() != slave) {
       slave = fake.slave();
