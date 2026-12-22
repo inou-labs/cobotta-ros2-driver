@@ -854,6 +854,32 @@ TEST_F(CobottaSystemTest, SaysItTakesTheArmAndDoesNotTakeItWhileAPowerRequestRun
   EXPECT_FALSE(board->arm_taken);  // given back
 }
 
+TEST_F(CobottaSystemTest, SaysItTakesTheArmBeforeItReadsTheMotorsAndErrors)
+{
+  // A power request that ends between the arm's reads and TakeArm would go unseen otherwise
+  // (Codex, PR #7 round 1): refused before anything is read.
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  fake.forget_commands();
+  board->power_busy = true;
+  EXPECT_FALSE(activate());
+  EXPECT_EQ(fake.count("SysState"), 0u);
+  EXPECT_EQ(fake.count("GetCurErrorCount"), 0u);
+  board->power_busy = false;
+}
+
+TEST_F(CobottaSystemTest, DoesNotStartOverAnIoThatFaulted)
+{
+  // A power request's lost answer faults the IO: the arm is not activated over it (Codex, PR #7
+  // round 1), whatever the motors read.
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  auto board = board_for("127.0.0.1", static_cast<std::uint16_t>(fake.port()));
+  board->fault_io("a test: the IO lost an answer");
+  EXPECT_FALSE(activate());
+  EXPECT_EQ(fake.count("TakeArm"), 0u);
+  EXPECT_FALSE(board->arm_taken);
+}
+
 TEST_F(CobottaSystemTest, StillSaysTheArmIsTakenWhenGiveArmIsNotConfirmed)
 {
   ASSERT_EQ(init(), CallbackReturn::SUCCESS);

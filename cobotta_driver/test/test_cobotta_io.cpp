@@ -506,7 +506,7 @@ TEST_F(CobottaIoTest, RefusesPowerUnlessItsTimeoutIsWritten)
   EXPECT_EQ(request(kClearError, 0), code(IoResult::kNotAllowed));
   EXPECT_TRUE(power_commands().empty());
   EXPECT_FALSE(fake.motors_on);
-  EXPECT_EQ(init({{"power_timeout_ms", "60001"}}), CallbackReturn::ERROR);
+  EXPECT_EQ(init({{"power_timeout_ms", "5001"}}), CallbackReturn::ERROR);
 }
 
 TEST_F(CobottaIoTest, EnablePreparesThenTurnsTheMotorsOnAndGivesTheArmBack)
@@ -609,6 +609,42 @@ TEST_F(CobottaIoTest, SendsNoMotorWhenTheArmCannotBeTakenOrPreparationIsRefused)
   EXPECT_EQ(request(kEnable, 0), code(IoResult::kRefused));
   EXPECT_EQ(fake.count("Motor"), 0u);
   EXPECT_EQ(fake.count("GiveArm"), 0u);
+}
+
+TEST_F(CobottaIoTest, AGiveArmRefusedAfterMotorFaultsTheIo)
+{
+  // The IO's connection still holds the controller's arm: latched, nothing more is sent (Codex,
+  // PR #7 round 1).
+  power_asked = true;
+  fake.motors_on = false;
+  fake.fail_give_arm = true;
+  ASSERT_EQ(init({{"power_timeout_ms", "2000"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_NE(request(kEnable, 0), code(IoResult::kDone));
+  EXPECT_TRUE(board->io_faulted());
+  fake.fail_give_arm = false;
+  fake.forget_commands();
+  EXPECT_NE(request(kEnable, 0), code(IoResult::kDone));
+  EXPECT_TRUE(power_commands().empty());
+}
+
+TEST_F(CobottaIoTest, SendsNoPowerWhileARegisteredHandIsNotSettled)
+{
+  // MotionPreparation and Motor may move the arm: not while the hand may be moving (Codex, PR #7
+  // round 1). A hand that is busy, not read lately, or faulted.
+  fake.motors_on = false;
+  ASSERT_EQ(init({{"power_timeout_ms", "2000"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  board->hand_registered = true;
+  board->hand_fresh_until_ns = steady_ns() + 60'000'000'000LL;
+  board->hand_unsettled = true;
+  EXPECT_EQ(request(kEnable, 0), code(IoResult::kBusy));
+  board->hand_unsettled = false;
+  board->hand_fresh_until_ns = 0;
+  EXPECT_EQ(request(kDisable, 0), code(IoResult::kBusy));
+  EXPECT_TRUE(power_commands().empty());
+  EXPECT_FALSE(fake.motors_on);
+  board->hand_registered = false;
 }
 
 TEST_F(CobottaIoTest, WaitsPowerTimeoutForASlowAnswer)

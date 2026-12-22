@@ -332,6 +332,21 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
       if (board_) {board_->arm_taken = false;}
       return CallbackReturn::FAILURE;
     };
+  // Said first, then the IO looked at (CobottaIo does the same the other way round): no power
+  // request (Motor, MotionPreparation, ClearError) runs while this arm takes and holds the arm.
+  // Before the motors and errors are read (Codex, PR #7 round 1): a power request that ended
+  // between that read and TakeArm would otherwise go unseen.
+  if (board_) {
+    board_->arm_taken = true;
+    if (board_->power_busy) {
+      return refuse("a power request (motors, error clearing) is running on the IO's connection");
+    }
+    // An IO or a hand that lost an answer (a power request's among them) is not started over.
+    if (board_->io_faulted() || board_->hand_faulted()) {
+      return refuse("the IO or the hand of this COBOTTA has faulted: " +
+               (board_->io_faulted() ? board_->io_fault() : board_->hand_fault()));
+    }
+  }
   // Read, never switched or cleared (design §2, §4).
   if (!controller_execute(kMotorStateCommand, &r, &why)) {return refuse(why);}
   if (!motors_on(r, &why)) {return refuse(why);}
@@ -341,14 +356,6 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
   if (*errors > 0) {
     return refuse("the controller holds an error: clear it at the pendant (it is not cleared "
              "from here)");
-  }
-  // Said first, then the IO looked at (CobottaIo does the same the other way round): no power
-  // request (Motor, MotionPreparation, ClearError) runs while this arm takes and holds the arm.
-  if (board_) {
-    board_->arm_taken = true;
-    if (board_->power_busy) {
-      return refuse("a power request (motors, error clearing) is running on the IO's connection");
-    }
   }
   if (!robot_execute("TakeArm", bcap::i4_array({0, 1}), &r, &why)) {return refuse(why);}
   arm_taken_ = true;

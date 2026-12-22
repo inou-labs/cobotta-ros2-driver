@@ -48,10 +48,10 @@ std::string io_meaning_of(std::uint8_t code)
   switch (code) {
     case IoResult::NONE: return "none";
     case IoResult::DONE: return "done";
-    case IoResult::BUSY: return "another IO request was running; this one was not started";
+    case IoResult::BUSY: return "another IO request was running, or (a power request) the hand is moving or not known; this one was not started";
     case IoResult::INVALID: return "invalid: an unknown kind, a number out of range, or a value not 0 or 1";
     case IoResult::ARM_NOT_HELD: return "the arm is not held (it is in slave mode, or entering it)";
-    case IoResult::NOT_ALLOWED: return "this output is not in io_writable_outputs";
+    case IoResult::NOT_ALLOWED: return "this output is not in io_writable_outputs, or (a power request) io.power_timeout_ms is 0";
     case IoResult::REFUSED: return "the controller refused it, or answered in the wrong shape";
     case IoResult::NOT_READY: return "the outputs are not read since activation yet";
     case IoResult::MISMATCH: return "written, but read back different";

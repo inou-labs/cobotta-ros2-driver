@@ -424,6 +424,14 @@ CobottaIo::Outcome CobottaIo::run_power(const Request & request)
   } not_busy{board_.get()};
   if (board_->arm_taken) {return Outcome{IoResult::kArmTaken, kNan};}
   if (!robot_handle_held_) {return Outcome{IoResult::kRefused, kNan};}
+  // NOT WHILE THE HAND MAY BE MOVING (Codex, PR #7 round 1): a registered hand only while its reads
+  // keep coming, it says it is settled, and it has not faulted. MotionPreparation and Motor may move
+  // the arm; the hand's own request is not raced.
+  if (board_->hand_registered &&
+    (board_->hand_unsettled || board_->hand_faulted() || steady_ns() >= board_->hand_fresh_until_ns))
+  {
+    return Outcome{IoResult::kBusy, kNan};
+  }
   const int timeout = config_.power_timeout_ms;
   bcap::Reply r;
   IoResult failure = IoResult::kNone;
@@ -461,8 +469,10 @@ CobottaIo::Outcome CobottaIo::run_power(const Request & request)
         const IoResult motor_failure = failure;
         // Given back whatever Motor answered (unless the link is gone): the arm takes it next.
         if (!faulted_ && !robot("GiveArm", bcap::empty())) {
-          RCLCPP_ERROR(logger_, "power request %.0f: GiveArm was refused: the arm component "
-            "cannot take the arm until it is given back", request.seq);
+          // LATCHED (Codex, PR #7 round 1): the IO still holds the controller's arm, and nothing
+          // here says when it lets go. The driver stops; a person looks and starts it again.
+          lose("power request: GiveArm was refused after Motor: the controller's arm is still "
+            "held by the IO's connection");
           sent = false;
         } else if (!sent) {
           failure = motor_failure;

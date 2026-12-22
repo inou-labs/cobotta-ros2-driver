@@ -16,6 +16,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -66,7 +67,7 @@ private:
     bool written = false;
     bool answered = false;
     std::uint8_t code = 0;
-    double value_read = 0.0;
+    double value_read = std::numeric_limits<double>::quiet_NaN();  // unknown until answered (Codex, PR #7 round 1)
     std::chrono::steady_clock::time_point deadline{};
   };
 
