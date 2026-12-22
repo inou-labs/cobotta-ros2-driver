@@ -328,6 +328,8 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
         }
         arm_taken_ = false;
       }
+      // Not holding the controller's arm: the IO's power requests may run again.
+      if (board_) {board_->arm_taken = false;}
       return CallbackReturn::FAILURE;
     };
   // Read, never switched or cleared (design §2, §4).
@@ -339,6 +341,14 @@ CallbackReturn CobottaSystem::on_activate(const rclcpp_lifecycle::State &)
   if (*errors > 0) {
     return refuse("the controller holds an error: clear it at the pendant (it is not cleared "
              "from here)");
+  }
+  // Said first, then the IO looked at (CobottaIo does the same the other way round): no power
+  // request (Motor, MotionPreparation, ClearError) runs while this arm takes and holds the arm.
+  if (board_) {
+    board_->arm_taken = true;
+    if (board_->power_busy) {
+      return refuse("a power request (motors, error clearing) is running on the IO's connection");
+    }
   }
   if (!robot_execute("TakeArm", bcap::i4_array({0, 1}), &r, &why)) {return refuse(why);}
   arm_taken_ = true;
@@ -439,6 +449,9 @@ CallbackReturn CobottaSystem::on_deactivate(const rclcpp_lifecycle::State &)
     }
   }
   arm_taken_ = false;
+  // Given back (or never taken): power requests may run. Faulted: whether it was given back is not
+  // known, and the board keeps saying it is taken.
+  if (board_ && !faulted_) {board_->arm_taken = false;}
   if (!faulted_) {become(Mode::kHeld);}
   position_states_rad_.fill(kNan);
   return faulted_ ? CallbackReturn::ERROR : CallbackReturn::SUCCESS;

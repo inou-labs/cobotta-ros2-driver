@@ -1,11 +1,14 @@
 // The fake COBOTTA on its own: serves on 127.0.0.1 until killed, and prints when slave mode is
-// entered or left. `fake_cobotta_server [port]` (0 or none: any free port). It
+// entered or left. `fake_cobotta_server [port] [power]` (0 or none: any free port; `power`: Motor,
+// MotionPreparation, ManualResetPreparation and ClearError are taken, for the power requests;
+// without it they are forbidden). It
 // exits with 2 when it cannot listen. For bringing a whole launch up against it, in a
 // container without a network. Never installed.
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <string>
 #include <thread>
 
 #include "fake_cobotta.hpp"
@@ -28,6 +31,7 @@ int main(int argc, char ** argv)
     return 2;
   }
   auto & fake = *owned;
+  const bool power = argc > 2 && std::string(argv[2]) == "power";
   std::printf("fake COBOTTA (b-CAP) on 127.0.0.1:%d\n", fake.port());
   std::fflush(stdout);
   bool slave = false;
@@ -43,9 +47,12 @@ int main(int argc, char ** argv)
   int forbidden = 0;
   for (const auto & c : fake.commands()) {
     for (const char * never : {"Motor", "ClearError", "ManualReset", "ResetStoState",
-        "MotionPreparation", "ExtSpeed"})
+        "MotionPreparation", "ManualResetPreparation", "ExtSpeed", "AutoCal"})
     {
-      if (c == never) {
+      const bool asked = power && (std::string(never) == "Motor" ||
+        std::string(never) == "ClearError" || std::string(never) == "MotionPreparation" ||
+        std::string(never) == "ManualResetPreparation");
+      if (c == never && !asked) {
         std::printf("fake COBOTTA: FORBIDDEN command received: %s\n", never);
         ++forbidden;
       }

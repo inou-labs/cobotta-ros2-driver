@@ -25,6 +25,7 @@ cobotta_driver の GPIO `io`（`CobottaIo`）をサービスにする。中継�
 | --- | --- | --- |
 | `~/io/read` | `cobotta_msgs/srv/IoRead` | IO を一つ読む（制限しない） |
 | `~/io/write` | `cobotta_msgs/srv/IoWrite` | `io_writable_outputs` の出力を、腕が保持されているときだけ書いて読み返す |
+| `~/power/enable`・`~/power/disable`・`~/power/clear_error` | `cobotta_msgs/srv/Power` | モータを入れる（動作準備を含む）・切る・エラーを解除する（2026-12-22）。腕のハードウェアが inactive のときだけ。後で読んだ状態で答える。`power_answer_timeout_s` を書いたときだけ出す |
 | `~/state` | `cobotta_msgs/msg/CobottaState` | モータ・エラーの数・一つ目のエラーの番号・故障（モードと非常停止はまだ） |
 
 - 名前は `_controller` で終わること。パラメータ（既定値なし）：`answer_timeout_s`・`state_rate_hz`。GPIO の名前 `io` は既定のまま。

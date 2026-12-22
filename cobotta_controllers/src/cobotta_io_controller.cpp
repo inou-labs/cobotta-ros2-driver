@@ -58,6 +58,8 @@ std::string io_meaning_of(std::uint8_t code)
     case IoResult::UNCONFIRMED: return "written, but not read back: the driver stopped; a person looks at the output";
     case IoResult::NO_ANSWER: return "an answer was lost: the driver stopped; a person power-cycles the controller and starts it again";
     case IoResult::CANCELLED: return "not started: the IO was deactivated";
+    case IoResult::ARM_TAKEN: return "the arm hardware holds the arm (it is active): nothing was sent; deactivate it first";
+    case IoResult::NOT_CONFIRMED: return "sent and answered, but the state read after does not show it";
     case IoResult::NOT_ANSWERED_BY_HARDWARE: return "the hardware did not answer in time (or this controller is not active); whether it ran is unknown";
   }
   return "unknown code " + std::to_string(code);
@@ -74,6 +76,7 @@ CallbackReturn CobottaIoController::on_init()
     auto_declare<std::string>("io", "io");
     auto_declare<double>("answer_timeout_s", 0.0);
     auto_declare<double>("state_rate_hz", 0.0);
+    auto_declare<double>("power_answer_timeout_s", 0.0);
   } catch (const std::exception & e) {
     RCLCPP_FATAL(get_node()->get_logger(), "%s", e.what());
     return CallbackReturn::ERROR;
@@ -125,6 +128,13 @@ CallbackReturn CobottaIoController::on_configure(const rclcpp_lifecycle::State &
     return CallbackReturn::ERROR;
   }
   answer_timeout_ = std::chrono::milliseconds(static_cast<int>(answer_s * 1000.0));
+  const double power_s = node->get_parameter("power_answer_timeout_s").as_double();
+  if (!(power_s >= 0.0 && power_s <= 300.0)) {
+    RCLCPP_ERROR(node->get_logger(), "power_answer_timeout_s must be from 0 (no power services) "
+      "to 300");
+    return CallbackReturn::ERROR;
+  }
+  power_answer_timeout_ = std::chrono::milliseconds(static_cast<int>(power_s * 1000.0));
   publish_period_s_ = 1.0 / rate_hz;
 
 #if RCLCPP_VERSION_MAJOR >= 28
@@ -137,13 +147,23 @@ CallbackReturn CobottaIoController::on_configure(const rclcpp_lifecycle::State &
   read_ = node->create_service<IoRead>(
     "~/io/read", [this](std::shared_ptr<rmw_request_id_t> h,
     const std::shared_ptr<IoRead::Request> rq) {
-      take(false, h, rq->number, 0.0);
+      take(1, h, rq->number, 0.0);
     }, qos, services_group_);
   write_ = node->create_service<IoWrite>(
     "~/io/write", [this](std::shared_ptr<rmw_request_id_t> h,
     const std::shared_ptr<IoWrite::Request> rq) {
-      take(true, h, rq->number, rq->value ? 1.0 : 0.0);
+      take(2, h, rq->number, rq->value ? 1.0 : 0.0);
     }, qos, services_group_);
+  if (power_answer_timeout_.count() > 0) {
+    auto power = [&](const char * name, int kind) {
+        return node->create_service<Power>(
+          name, [this, kind](std::shared_ptr<rmw_request_id_t> h,
+          const std::shared_ptr<Power::Request>) {take(kind, h, 0.0, 0.0);}, qos, services_group_);
+      };
+    enable_ = power("~/power/enable", 3);
+    disable_ = power("~/power/disable", 4);
+    clear_error_ = power("~/power/clear_error", 5);
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     responder_running_ = true;
@@ -187,16 +207,17 @@ CallbackReturn CobottaIoController::on_cleanup(const rclcpp_lifecycle::State &)
 {
   end_responder();
   std::shared_ptr<rmw_request_id_t> header;
-  bool write = false;
+  int kind = 1;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     header = slot_.header;
-    write = slot_.write;
+    kind = slot_.kind;
     slot_ = Slot{};
   }
   if (header) {
     try {
-      send(write, header, IoResult::NOT_ANSWERED_BY_HARDWARE, 0.0);
+      send(kind, header, IoResult::NOT_ANSWERED_BY_HARDWARE,
+        std::numeric_limits<double>::quiet_NaN());
     } catch (const std::exception & e) {
       RCLCPP_ERROR(get_node()->get_logger(), "Could not answer a service call: %s", e.what());
     }
@@ -220,7 +241,7 @@ double CobottaIoController::state(std::size_t index) const
 }
 
 void CobottaIoController::take(
-  bool write, std::shared_ptr<rmw_request_id_t> header, double number, double value)
+  int kind, std::shared_ptr<rmw_request_id_t> header, double number, double value)
 {
   std::uint8_t refused = IoResult::NONE;
   {
@@ -234,26 +255,36 @@ void CobottaIoController::take(
     } else {
       slot_ = Slot{};
       slot_.taken = true;
-      slot_.write = write;
+      slot_.kind = kind;
       slot_.header = header;
       slot_.seq = next_seq_;
       next_seq_ += 1.0;
       slot_.number = number;
       slot_.value = value;
-      slot_.deadline = std::chrono::steady_clock::now() + answer_timeout_;
+      slot_.deadline = std::chrono::steady_clock::now() +
+        (kind >= 3 ? power_answer_timeout_ : answer_timeout_);
       return;
     }
   }
-  send(write, header, refused, 0.0);
+  send(kind, header, refused, std::numeric_limits<double>::quiet_NaN());
 }
 
 void CobottaIoController::send(
-  bool write, const std::shared_ptr<rmw_request_id_t> & header, std::uint8_t code,
+  int kind, const std::shared_ptr<rmw_request_id_t> & header, std::uint8_t code,
   double value_read)
 {
   IoResult result;
   result.code = code;
   result.meaning = io_meaning_of(code);
+  if (kind >= 3) {
+    cobotta_msgs::srv::Power::Response r;
+    r.result = result;
+    r.value_read = value_read;
+    auto & service = kind == 3 ? enable_ : kind == 4 ? disable_ : clear_error_;
+    service->send_response(*header, r);
+    return;
+  }
+  const bool write = kind == 2;
   if (write) {
     cobotta_msgs::srv::IoWrite::Response r;
     r.result = result;
@@ -280,21 +311,24 @@ void CobottaIoController::respond_loop()
       value_read = slot_.value_read;
     } else if (std::chrono::steady_clock::now() >= slot_.deadline) {
       code = IoResult::NOT_ANSWERED_BY_HARDWARE;
+      value_read = std::numeric_limits<double>::quiet_NaN();
     } else {
       continue;
     }
-    const bool write = slot_.write;
+    const int kind = slot_.kind;
     auto header = slot_.header;
     // A request written and not answered by the hardware still blocks new ones (in_hardware_).
     slot_ = Slot{};
     lock.unlock();
     try {
-      send(write, header, code, value_read);
+      send(kind, header, code, value_read);
     } catch (const std::exception & e) {
       RCLCPP_ERROR(get_node()->get_logger(), "Could not answer a service call: %s", e.what());
     }
-    if (write || code != IoResult::DONE) {
-      RCLCPP_INFO(get_node()->get_logger(), "IO %s: %s", write ? "write" : "read",
+    if (kind != 1 || code != IoResult::DONE) {
+      static const char * const names[] = {"", "read", "write", "power enable", "power disable",
+        "power clear_error"};
+      RCLCPP_INFO(get_node()->get_logger(), "IO %s: %s", names[kind >= 1 && kind <= 5 ? kind : 0],
         io_meaning_of(code).c_str());
     }
     lock.lock();
@@ -312,7 +346,7 @@ controller_interface::return_type CobottaIoController::update(
       if (!slot_.written) {
         // Past its deadline: never written late (the responder answers it).
         if (std::chrono::steady_clock::now() < slot_.deadline &&
-          put(command_interfaces_[kKind], slot_.write ? 2.0 : 1.0) &&
+          put(command_interfaces_[kKind], static_cast<double>(slot_.kind)) &&
           put(command_interfaces_[kNumber], slot_.number) &&
           put(command_interfaces_[kValue], slot_.value))
         {

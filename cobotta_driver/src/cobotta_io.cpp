@@ -17,6 +17,9 @@ constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
 constexpr const char * kGpio = "io";
 constexpr int kRead = 1;
 constexpr int kWrite = 2;
+constexpr int kEnable = 3;
+constexpr int kDisable = 4;
+constexpr int kClearError = 5;
 constexpr double kLargestSeq = 9007199254740991.0;
 constexpr const char * kErrorInfoCommand = "GetCurErrorInfo";
 constexpr const char * kErrorDescriptionCommand = "GetErrorDescription";
@@ -143,10 +146,10 @@ std::vector<hardware_interface::CommandInterface> CobottaIo::export_command_inte
 
 bool CobottaIo::call(
   std::int32_t func, const std::vector<bcap::Value> & args, bcap::Reply * reply,
-  IoResult * failure)
+  IoResult * failure, int timeout_ms)
 {
   std::string why;
-  if (!link_.call(func, args, config_.call_timeout_ms, reply, &why)) {
+  if (!link_.call(func, args, timeout_ms > 0 ? timeout_ms : config_.call_timeout_ms, reply, &why)) {
     lose("b-CAP function " + std::to_string(func) + ": " + why);
     *failure = IoResult::kNoAnswer;
     return false;
@@ -218,9 +221,9 @@ CallbackReturn CobottaIo::on_configure(const rclcpp_lifecycle::State &)
   {
     return fail("The controller is not \"" + config_.robot_type_name + "\". Not using its IO.");
   }
-  if (!call(bcap::kRobotRelease, {bcap::ui4(*robot)}, &r, &failure)) {
-    return fail("Robot_Release");
-  }
+  // Kept for the power requests (TakeArm, Motor, MotionPreparation), released at cleanup.
+  robot_handle_ = *robot;
+  robot_handle_held_ = true;
   RCLCPP_INFO(logger_, "IO connected: %s", config_.robot_type_name.c_str());
   return CallbackReturn::SUCCESS;
 }
@@ -287,7 +290,10 @@ CallbackReturn CobottaIo::on_cleanup(const rclcpp_lifecycle::State &)
   if (!faulted_ && link_.is_open()) {
     bcap::Reply r;
     IoResult failure = IoResult::kNone;
-    if (call(bcap::kControllerDisconnect, {bcap::ui4(controller_handle_)}, &r, &failure)) {
+    if (robot_handle_held_ && call(bcap::kRobotRelease, {bcap::ui4(robot_handle_)}, &r, &failure)) {
+      robot_handle_held_ = false;
+    }
+    if (!faulted_ && call(bcap::kControllerDisconnect, {bcap::ui4(controller_handle_)}, &r, &failure)) {
       call(bcap::kServiceStop, {}, &r, &failure);
     }
   }
@@ -346,8 +352,11 @@ return_type CobottaIo::write(const rclcpp::Time &, const rclcpp::Duration &)
 {
   if (!new_seq(seq_command_, last_seq_seen_)) {return return_type::OK;}
   last_seq_seen_ = seq_command_;
-  // Exactly 1 or 2 (2.5 is not a write; NaN and the like are not cast).
-  const int kind = kind_command_ == 1.0 ? kRead : kind_command_ == 2.0 ? kWrite : 0;
+  // Exactly 1 to 5 (2.5 is not a write; NaN and the like are not cast).
+  int kind = 0;
+  for (int k : {kRead, kWrite, kEnable, kDisable, kClearError}) {
+    if (kind_command_ == static_cast<double>(k)) {kind = k;}
+  }
   Request r{seq_command_, kind, number_command_, value_command_};
   bool wake = false;
   {
@@ -402,8 +411,100 @@ std::optional<bool> CobottaIo::get_io(int number, IoResult * failure)
   return value;
 }
 
+CobottaIo::Outcome CobottaIo::run_power(const Request & request)
+{
+  if (config_.power_timeout_ms <= 0) {return Outcome{IoResult::kNotAllowed, kNan};}
+  // Said first, then the arm looked at (the arm does the same the other way round before TakeArm):
+  // nothing here is sent while the arm component holds, or is taking, the controller's arm.
+  board_->power_busy = true;
+  struct NotBusy
+  {
+    Board * board;
+    ~NotBusy() {board->power_busy = false;}
+  } not_busy{board_.get()};
+  if (board_->arm_taken) {return Outcome{IoResult::kArmTaken, kNan};}
+  if (!robot_handle_held_) {return Outcome{IoResult::kRefused, kNan};}
+  const int timeout = config_.power_timeout_ms;
+  bcap::Reply r;
+  IoResult failure = IoResult::kNone;
+  auto robot = [&](const char * command, const bcap::Value & arg) {
+      RCLCPP_INFO(logger_, "power request %.0f: %s", request.seq, command);
+      return call(bcap::kRobotExecute, {bcap::ui4(robot_handle_), bcap::bstr(command), arg}, &r,
+               &failure, timeout);
+    };
+  auto controller = [&](const char * command) {
+      RCLCPP_INFO(logger_, "power request %.0f: %s", request.seq, command);
+      return call(bcap::kControllerExecute, {bcap::ui4(controller_handle_), bcap::bstr(command),
+          bcap::bstr("")}, &r, &failure, timeout);
+    };
+  bool sent = true;
+  {
+    // One step with the last look: a deactivation (end_worker) before it means nothing is sent.
+    std::lock_guard<std::mutex> sending(send_mutex_);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!running_) {return Outcome{IoResult::kCancelled, kNan};}
+    }
+    if (board_->arm_taken) {return Outcome{IoResult::kArmTaken, kNan};}
+    if (request.kind == kClearError) {
+      sent = controller("ManualResetPreparation") && controller("ClearError");
+    } else {
+      const bool on = request.kind == kEnable;
+      if (on) {
+        // As quantumbeam/cobotta-by-python's motion_preparation (before TakeArm, as its
+        // auto_calibration does).
+        sent = robot("ManualResetPreparation", bcap::bstr("")) &&
+          robot("MotionPreparation", bcap::bstr(""));
+      }
+      if (sent && robot("TakeArm", bcap::i4_array({0, 1}))) {
+        sent = robot("Motor", bcap::i4_array({on ? 1 : 0, 0}));
+        const IoResult motor_failure = failure;
+        // Given back whatever Motor answered (unless the link is gone): the arm takes it next.
+        if (!faulted_ && !robot("GiveArm", bcap::empty())) {
+          RCLCPP_ERROR(logger_, "power request %.0f: GiveArm was refused: the arm component "
+            "cannot take the arm until it is given back", request.seq);
+          sent = false;
+        } else if (!sent) {
+          failure = motor_failure;
+        }
+      } else {
+        sent = false;
+      }
+    }
+  }
+  if (faulted_) {return Outcome{IoResult::kNoAnswer, kNan};}
+  if (!sent) {return Outcome{failure == IoResult::kNone ? IoResult::kRefused : failure, kNan};}
+  // Said from the controller's state read after, not from the answers.
+  read_state();
+  if (faulted_) {return Outcome{IoResult::kNoAnswer, kNan};}
+  double motor, count;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    motor = motor_on_;
+    count = error_count_;
+  }
+  bool shown = false;
+  double value = kNan;
+  if (request.kind == kEnable) {
+    shown = motor == 1.0 && count == 0.0;
+    value = motor;
+  } else if (request.kind == kDisable) {
+    shown = motor == 0.0;
+    value = motor;
+  } else {
+    shown = count == 0.0;
+    value = count;
+  }
+  RCLCPP_INFO(logger_, "power request %.0f: read after: motor_on %.0f, error_count %.0f",
+    request.seq, motor, count);
+  return Outcome{shown ? IoResult::kDone : IoResult::kNotConfirmed, value};
+}
+
 CobottaIo::Outcome CobottaIo::run(const Request & request)
 {
+  if (request.kind == kEnable || request.kind == kDisable || request.kind == kClearError) {
+    return run_power(request);
+  }
   const Outcome invalid{IoResult::kInvalid, kNan};
   if (!std::isfinite(request.number) || request.number != std::floor(request.number) ||
     request.number < 0 || request.number > kLargestIoNumber)

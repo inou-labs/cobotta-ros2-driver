@@ -4,8 +4,9 @@
 //   JTC <--read()--- the reply to the slvMove written last cycle (one measurement, once)
 //   outside slave mode: read() asks CurJnt itself.
 //
-// One b-CAP connection, one call in flight. Never sent, by any path: Motor, @SERVO_ON (written),
-// ClearError, ManualReset, ResetStoState, MotionPreparation, ExtSpeed. A lost reply or a closed
+// One b-CAP connection, one call in flight. Never sent from here: Motor, @SERVO_ON (written),
+// ClearError, ManualReset, ResetStoState, MotionPreparation, ExtSpeed (the IO component sends Motor,
+// MotionPreparation and ClearError when asked, while this arm does not hold the arm: Board::arm_taken). A lost reply or a closed
 // connection faults the hardware for good: nothing reconnects; a person starts it again.
 //
 // GPIO "arm" (from the description): command interfaces `hold_request`, `resume_request` (a

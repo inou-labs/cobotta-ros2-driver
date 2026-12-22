@@ -111,6 +111,9 @@ struct IoConfig
   // The outputs that may be written (the manual's IO numbers). Empty: every write is refused.
   std::vector<int> writable_outputs;
   int state_period_ms = 200;  // how often SysState and the errors are read
+  // How long each power call (Motor, MotionPreparation, ClearError, ...) may take. 0: the power
+  // requests are refused (the default: they are allowed only where it is written).
+  int power_timeout_ms = 0;
 };
 
 // The highest IO number a request may name.

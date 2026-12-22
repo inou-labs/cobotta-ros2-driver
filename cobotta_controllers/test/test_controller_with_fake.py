@@ -7,7 +7,9 @@
 #      (ARM_NOT_HELD);
 #   4. once the trajectory ends and the arm is held again, the hand moves; ~/hand/stop answers;
 #   5. cobotta_controllers/CobottaIoController over the IO component (CobottaIo): ~/state says
-#      the motors are on, ~/io/read reads, ~/io/write writes a listed output and refuses another.
+#      the motors are on, ~/io/read reads, ~/io/write writes a listed output and refuses another;
+#   6. ~/power/enable and ~/power/clear_error (2026-12-22) are refused while the arm hardware holds
+#      the arm (ARM_TAKEN), and nothing reaches the fake (it exits 3 on Motor or ClearError).
 #
 # Passing here says nothing about the real controller.
 import math
@@ -20,7 +22,8 @@ import unittest
 
 from builtin_interfaces.msg import Duration
 from cobotta_msgs.msg import CobottaState, HandResult, HandState, IoResult
-from cobotta_msgs.srv import ArmHold, ArmResume, HandGrip, HandMove, HandStop, IoRead, IoWrite
+from cobotta_msgs.srv import (ArmHold, ArmResume, HandGrip, HandMove, HandStop, IoRead, IoWrite,
+                              Power)
 from control_msgs.action import FollowJointTrajectory
 import launch
 import launch.event_handlers
@@ -68,7 +71,7 @@ def urdf(port):
                 hand_speed_at_full_mm_s='47', hand_max_force_n='10',
                 hand_grip_speed_on_pendant_mm_s='5.5', hand_width_tolerance_mm='1.5',
                 hand_settle_ms='100', hand_poll_ms='20', hand_motion_timeout_ms='15000')
-    io = dict(common, io_writable_outputs='24,25', state_period_ms='50')
+    io = dict(common, io_writable_outputs='24,25', state_period_ms='50', power_timeout_ms='2000')
 
     def params(p):
         return ''.join(f'<param name="{k}">{v}</param>' for k, v in p.items())
@@ -127,6 +130,7 @@ CONTROLLERS = f"""
   ros__parameters:
     answer_timeout_s: 5.0
     state_rate_hz: 20.0
+    power_answer_timeout_s: 30.0
 """
 
 
@@ -179,6 +183,8 @@ class TestControllerWithFake(unittest.TestCase):
         cls.node.create_subscription(CobottaState, f'{IO_CTRL}/state', cls._on_state, 10)
         cls.io_read = cls.node.create_client(IoRead, f'{IO_CTRL}/io/read')
         cls.io_write = cls.node.create_client(IoWrite, f'{IO_CTRL}/io/write')
+        cls.power_enable = cls.node.create_client(Power, f'{IO_CTRL}/power/enable')
+        cls.power_clear = cls.node.create_client(Power, f'{IO_CTRL}/power/clear_error')
         cls.node.create_subscription(JointState, f'/{NS}/joint_states', cls._on_joints, 10)
         cls.node.create_subscription(HandState, f'{CTRL}/hand/state', cls._on_hand, 10)
         cls.action = ActionClient(
@@ -333,6 +339,13 @@ class TestControllerWithFake(unittest.TestCase):
         self.assertTrue(r.value)
         w = self.call(self.io_write, IoWrite.Request(number=26, value=True))
         self.assertEqual(w.result.code, IoResult.NOT_ALLOWED, w.result.meaning)
+
+        # 7. Power while the arm hardware is active: refused, nothing sent (the fake would exit 3).
+        for client in (self.power_enable, self.power_clear):
+            p = self.call(client, Power.Request())
+            self.assertEqual(p.result.code, IoResult.ARM_TAKEN, p.result.meaning)
+            self.assertTrue(math.isnan(p.value_read))
+        self.assertTrue(self.state.motor_on)
 
 
 @launch_testing.post_shutdown_test()

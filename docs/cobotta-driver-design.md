@@ -38,14 +38,37 @@ Web アプリの COBOTTA の立場は「モータはペンダントか WINCAPS �
 
 ## 2. 送らないもの（どの経路からも）
 
-- モータ：`Motor`・`@SERVO_ON` への書き込み。**読むだけ**。
-- エラー：`ClearError`・`ManualReset`。
+- モータ：`@SERVO_ON` への書き込み。
+- エラー：`ManualReset`。
 - STO：`ResetStoState`。
 - 速度の割合：`ExtSpeed`（slave mode では効かず、Web アプリの旧アダプタも送らない）。
 - 任意の b-CAP の文を外から受ける口。
 
 接続・起動・指令・停止・回復・終了のどの経路にも、これらを書かない。偽の COBOTTA は、これらを受けたら記録し、
 テストは「一度も受けなかった」を確かめる。
+
+### 頼まれたときだけ送るもの（電源、2026-12-22 ユーザー決定）
+
+ユーザー依頼「EnableRobot()・DisableRobot()・ClearError() … UR と cobotta で追加」「MotionPreparation は EnableRobot() とかで
+一緒にいれるようにして」。命令の並びは `quantumbeam/cobotta-by-python`（`cobotta_controller.py` の `connect`・`disconnect`・
+`clear_error`・`motion_preparation`・`auto_calibration`）にならう。IO のコンポーネント（`CobottaIo`、自分の b-CAP の接続）が、
+GPIO `io` の依頼の種類 3〜5 として、監督ノードの `~/power` から（`cobotta_io_controller` の `~/power/*` を通して）頼まれた
+ときだけ送る：
+
+| 依頼 | 送るもの |
+|---|---|
+| 有効化（3） | `ManualResetPreparation`・`MotionPreparation`（`Robot_Execute`）、`TakeArm [0, 1]`・`Motor [1, 0]`・`GiveArm` |
+| 無効化（4） | `TakeArm [0, 1]`・`Motor [0, 0]`・`GiveArm` |
+| エラーの解除（5） | `ManualResetPreparation`・`ClearError`（`Controller_Execute`） |
+
+- 腕のコンポーネントが腕の権限を持っている（`TakeArm` してから `GiveArm` が答えるまで）間は、何も送らずに断る
+  （`ARM_TAKEN`）。監督ノードは、腕のハードウェアを inactive にしてから頼む（Nova 2s のダッシュボードと同じ）。
+  腕は電源の依頼の間は `TakeArm` しない（Board の `arm_taken`・`power_busy`。互いに先に言ってから相手を見る）。
+- `MotionPreparation` は参考の `auto_calibration` と同じく `TakeArm` の前。**実機で腕が少し動くかもしれない**
+  （確かめていない）：最初は人が非常停止のそばにいる。
+- 成功（`DONE`）は、送った後に読んだ `SysState`（モータ）と `GetCurErrorCount` がそうなっていたときだけ。答えだけでは言わない
+  （そうでなければ `NOT_CONFIRMED`）。答えを失えば、ほかの依頼と同じく IO と腕は止まる（`NO_ANSWER`）。
+- 呼び出しごとの期限は `io.power_timeout_ms`。0（書かない）なら全部断る（`NOT_ALLOWED`）。
 
 ## 3. b-CAP のクライアント
 

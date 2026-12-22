@@ -23,6 +23,9 @@ namespace
 {
 constexpr int kRead = 1;
 constexpr int kWrite = 2;
+constexpr int kEnable = 3;
+constexpr int kDisable = 4;
+constexpr int kClearError = 5;
 
 int code(IoResult r) {return static_cast<int>(r);}
 
@@ -42,10 +45,17 @@ protected:
     hw.reset();
     board->arm_present = false;
     board->arm_held = false;
-    for (const char * never : {"Motor", "ClearError", "ManualReset", "ResetStoState",
-        "MotionPreparation", "ExtSpeed"})
-    {
+    // Never sent by any path (the power requests below send Motor, MotionPreparation and
+    // ClearError only when asked).
+    for (const char * never : {"ManualReset", "ResetStoState", "ExtSpeed"}) {
       EXPECT_EQ(fake.count(never), 0u) << never;
+    }
+    if (!power_asked) {
+      for (const char * never : {"Motor", "ClearError", "MotionPreparation",
+          "ManualResetPreparation"})
+      {
+        EXPECT_EQ(fake.count(never), 0u) << never;
+      }
     }
   }
 
@@ -126,6 +136,21 @@ protected:
   rclcpp_lifecycle::State lifecycle;
   double seq = 0.0;
   return_type last_read = return_type::OK;
+  bool power_asked = false;
+
+  // The power commands sent, in order (state reads and the rest left out).
+  std::vector<std::string> power_commands()
+  {
+    std::vector<std::string> out;
+    for (const auto & c : fake.commands()) {
+      for (const char * p : {"ManualResetPreparation", "MotionPreparation", "TakeArm", "Motor",
+          "GiveArm", "ClearError"})
+      {
+        if (c == p) {out.push_back(c);}
+      }
+    }
+    return out;
+  }
 };
 
 TEST_F(CobottaIoTest, RefusesToLoadWithoutItsSettings)
@@ -171,7 +196,7 @@ TEST_F(CobottaIoTest, RefusesWhatItMustNotWrite)
   EXPECT_EQ(request(kWrite, 25, NAN), code(IoResult::kInvalid));
   EXPECT_EQ(request(kRead, 9.5), code(IoResult::kInvalid));
   EXPECT_EQ(request(kRead, 2048), code(IoResult::kInvalid));
-  EXPECT_EQ(request(3, 25), code(IoResult::kInvalid));
+  EXPECT_EQ(request(6, 25), code(IoResult::kInvalid));
   EXPECT_EQ(fake.io_writes(), 0u);
 }
 
@@ -466,3 +491,146 @@ TEST_F(CobottaIoTest, ARequestWrittenWhileInactiveIsAnsweredCancelled)
 }
 
 }  // namespace
+
+// ── Power (2026-12-22): Motor, MotionPreparation and ClearError, only when asked ─────────────
+
+using Commands = std::vector<std::string>;
+
+TEST_F(CobottaIoTest, RefusesPowerUnlessItsTimeoutIsWritten)
+{
+  ASSERT_EQ(init(), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.motors_on = false;
+  EXPECT_EQ(request(kEnable, 0), code(IoResult::kNotAllowed));
+  EXPECT_EQ(request(kDisable, 0), code(IoResult::kNotAllowed));
+  EXPECT_EQ(request(kClearError, 0), code(IoResult::kNotAllowed));
+  EXPECT_TRUE(power_commands().empty());
+  EXPECT_FALSE(fake.motors_on);
+  EXPECT_EQ(init({{"power_timeout_ms", "60001"}}), CallbackReturn::ERROR);
+}
+
+TEST_F(CobottaIoTest, EnablePreparesThenTurnsTheMotorsOnAndGivesTheArmBack)
+{
+  power_asked = true;
+  fake.motors_on = false;
+  ASSERT_EQ(init({{"power_timeout_ms", "2000"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.forget_commands();
+  EXPECT_EQ(request(kEnable, 0), code(IoResult::kDone));
+  EXPECT_TRUE(fake.motors_on);
+  EXPECT_EQ(get("request_value"), 1.0);  // motor_on read after
+  EXPECT_EQ(power_commands(), (Commands{"ManualResetPreparation", "MotionPreparation", "TakeArm",
+    "Motor", "GiveArm"}));
+  EXPECT_FALSE(fake.arm_held_by_someone());
+  EXPECT_FALSE(board->power_busy);
+}
+
+TEST_F(CobottaIoTest, DisableTurnsTheMotorsOffWithoutPreparing)
+{
+  power_asked = true;
+  ASSERT_EQ(init({{"power_timeout_ms", "2000"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.forget_commands();
+  EXPECT_EQ(request(kDisable, 0), code(IoResult::kDone));
+  EXPECT_FALSE(fake.motors_on);
+  EXPECT_EQ(get("request_value"), 0.0);
+  EXPECT_EQ(power_commands(), (Commands{"TakeArm", "Motor", "GiveArm"}));
+  EXPECT_FALSE(fake.arm_held_by_someone());
+}
+
+TEST_F(CobottaIoTest, ClearErrorPreparesThenClears)
+{
+  power_asked = true;
+  fake.errors = 2;
+  ASSERT_EQ(init({{"power_timeout_ms", "2000"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.forget_commands();
+  EXPECT_EQ(request(kClearError, 0), code(IoResult::kDone));
+  EXPECT_EQ(fake.errors, 0);
+  EXPECT_EQ(get("request_value"), 0.0);  // error_count read after
+  EXPECT_EQ(power_commands(), (Commands{"ManualResetPreparation", "ClearError"}));
+}
+
+TEST_F(CobottaIoTest, SendsNoPowerWhileTheArmHoldsTheArm)
+{
+  fake.motors_on = false;
+  ASSERT_EQ(init({{"power_timeout_ms", "2000"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  board->arm_taken = true;
+  EXPECT_EQ(request(kEnable, 0), code(IoResult::kArmTaken));
+  EXPECT_EQ(request(kDisable, 0), code(IoResult::kArmTaken));
+  EXPECT_EQ(request(kClearError, 0), code(IoResult::kArmTaken));
+  EXPECT_TRUE(power_commands().empty());
+  board->arm_taken = false;
+}
+
+TEST_F(CobottaIoTest, SaysNotConfirmedWhenTheStateReadAfterDoesNotShowIt)
+{
+  power_asked = true;
+  fake.motors_on = false;
+  fake.ignore_motor = true;
+  fake.errors = 1;
+  fake.ignore_clear_error = true;
+  ASSERT_EQ(init({{"power_timeout_ms", "2000"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kClearError, 0), code(IoResult::kNotConfirmed));
+  EXPECT_EQ(get("request_value"), 1.0);
+  fake.errors = 0;
+  EXPECT_EQ(request(kEnable, 0), code(IoResult::kNotConfirmed));
+  EXPECT_EQ(get("request_value"), 0.0);
+  EXPECT_FALSE(fake.arm_held_by_someone());
+}
+
+TEST_F(CobottaIoTest, GivesTheArmBackWhenMotorIsRefused)
+{
+  power_asked = true;
+  fake.motors_on = false;
+  fake.refuse_motor = true;
+  ASSERT_EQ(init({{"power_timeout_ms", "2000"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.forget_commands();
+  EXPECT_EQ(request(kEnable, 0), code(IoResult::kRefused));
+  EXPECT_EQ(power_commands(), (Commands{"ManualResetPreparation", "MotionPreparation", "TakeArm",
+    "Motor", "GiveArm"}));
+  EXPECT_FALSE(fake.arm_held_by_someone());
+  EXPECT_FALSE(fake.motors_on);
+}
+
+TEST_F(CobottaIoTest, SendsNoMotorWhenTheArmCannotBeTakenOrPreparationIsRefused)
+{
+  power_asked = true;
+  fake.motors_on = false;
+  ASSERT_EQ(init({{"power_timeout_ms", "2000"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.refuse_take_arm = true;
+  EXPECT_EQ(request(kDisable, 0), code(IoResult::kRefused));
+  fake.refuse_take_arm = false;
+  fake.refuse_motion_preparation = true;
+  EXPECT_EQ(request(kEnable, 0), code(IoResult::kRefused));
+  EXPECT_EQ(fake.count("Motor"), 0u);
+  EXPECT_EQ(fake.count("GiveArm"), 0u);
+}
+
+TEST_F(CobottaIoTest, WaitsPowerTimeoutForASlowAnswer)
+{
+  power_asked = true;
+  fake.motors_on = false;
+  fake.power_reply_delay_ms = 300;  // call_timeout_ms is 100
+  ASSERT_EQ(init({{"power_timeout_ms", "2000"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  EXPECT_EQ(request(kEnable, 0), code(IoResult::kDone));
+  EXPECT_TRUE(fake.motors_on);
+}
+
+TEST_F(CobottaIoTest, ALostPowerAnswerFaultsTheIoAndTheArm)
+{
+  power_asked = true;
+  fake.motors_on = false;
+  ASSERT_EQ(init({{"power_timeout_ms", "300"}}), CallbackReturn::SUCCESS);
+  ASSERT_TRUE(activate());
+  fake.swallow("Motor");
+  EXPECT_EQ(request(kEnable, 0), code(IoResult::kNoAnswer));
+  EXPECT_TRUE(board->io_faulted());
+  EXPECT_EQ(fake.count("GiveArm"), 0u);  // nothing sent after a lost answer
+  fake.swallow("");
+}
